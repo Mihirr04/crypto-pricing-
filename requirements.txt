@@ -1,0 +1,10 @@
+pandas
+numpy
+scipy
+requests
+psycopg[binary]
+sqlalchemy
+python-dotenv
+matplotlib
+pytest
+jupyter

@@ -1,0 +1,17 @@
+# Environment and secrets
+.venv/
+.env
+
+# Claude Code files (kept local)
+CLAUDE.md
+Claude.md
+.claude/
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
+
+# Raw data
+data/
