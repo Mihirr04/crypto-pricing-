@@ -1,0 +1,133 @@
+-- Raw Deribit tables. Values are stored exactly as the API returns them, in Deribit's units.
+-- Timestamps: BIGINT milliseconds since Unix epoch, UTC.
+-- Missing values (e.g. an empty bid) are NULL, never 0.
+-- IV columns end in _pct because Deribit returns percent (57.29 = 0.5729 as a decimal).
+-- Derived quantities (T, mid, our IV, USD values) are NOT stored here; they belong in src/clean/.
+-- Idempotent: safe to run repeatedly.
+
+-- One row per execution of one collector job for one currency. Used for gap detection.
+CREATE TABLE IF NOT EXISTS collector_runs (
+    run_id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    job               TEXT    NOT NULL CHECK (job IN ('instruments', 'quotes', 'trades', 'index')),
+    currency          TEXT    NOT NULL CHECK (currency IN ('BTC', 'ETH')),
+    scheduled_ts_ms   BIGINT  NOT NULL,  -- 5-minute grid slot this run covers
+    started_ts_ms     BIGINT  NOT NULL,  -- collector clock, UTC
+    finished_ts_ms    BIGINT,            -- NULL while running; stays NULL if the process crashed
+    status            TEXT    NOT NULL CHECK (status IN ('running', 'ok', 'partial', 'failed')),
+    n_requests        INTEGER NOT NULL DEFAULT 0,
+    n_errors          INTEGER NOT NULL DEFAULT 0,
+    n_rows            INTEGER NOT NULL DEFAULT 0,  -- rows inserted (duplicates skipped are not counted)
+    trades_from_ts_ms BIGINT,            -- trades job only: requested window start (inclusive)
+    trades_to_ts_ms   BIGINT,            -- trades job only: requested window end (inclusive)
+    trades_truncated  BOOLEAN,           -- trades job only: TRUE if paging stopped before the window end
+    error             TEXT,              -- error type and message; never credentials
+    code_version      TEXT,              -- git commit hash of the collector, '+dirty' if uncommitted changes
+    UNIQUE (job, currency, scheduled_ts_ms)
+);
+
+-- Contract specifications. Rows are never deleted; delisted/expired instruments get is_active = FALSE.
+CREATE TABLE IF NOT EXISTS instruments (
+    instrument_id       INTEGER PRIMARY KEY,           -- Deribit's integer id
+    instrument_name     TEXT    NOT NULL UNIQUE,       -- e.g. BTC-25DEC26-84000-C
+    kind                TEXT    NOT NULL CHECK (kind IN ('option', 'future')),
+    base_currency       TEXT    NOT NULL,              -- BTC or ETH
+    settlement_currency TEXT    NOT NULL,              -- BTC or ETH for inverse contracts
+    instrument_type     TEXT    NOT NULL,              -- 'reversed' (inverse, coin-settled) or 'linear'
+    option_type         TEXT    CHECK (option_type IN ('call', 'put')),  -- NULL for futures
+    strike              DOUBLE PRECISION,              -- USD; NULL for futures
+    expiration_ts_ms    BIGINT  NOT NULL,              -- ms; perpetual uses placeholder 32503708800000 (year 3000)
+    settlement_period   TEXT    NOT NULL,              -- 'day', 'week', 'month', 'perpetual'
+    creation_ts_ms      BIGINT  NOT NULL,              -- listing time on Deribit
+    tick_size           DOUBLE PRECISION NOT NULL,     -- coin for options, USD for futures
+    tick_size_steps     JSONB,                         -- larger tick above a price threshold, raw from API
+    contract_size       DOUBLE PRECISION NOT NULL,     -- options: coin per contract (1); futures: USD per contract (10 BTC, 1 ETH)
+    min_trade_amount    DOUBLE PRECISION NOT NULL,     -- coin for options, USD for futures
+    maker_commission    DOUBLE PRECISION,              -- fraction as reported by API; cross-check only, not the fee model
+    taker_commission    DOUBLE PRECISION,              -- fraction as reported by API; cross-check only, not the fee model
+    price_index         TEXT    NOT NULL,              -- 'btc_usd' or 'eth_usd'
+    is_active           BOOLEAN NOT NULL,              -- FALSE once the instrument drops out of the active list
+    first_seen_ts_ms    BIGINT  NOT NULL,              -- our collector's first sighting
+    last_seen_ts_ms     BIGINT  NOT NULL               -- our collector's latest sighting of the instrument
+);
+
+-- Option book summary snapshots: one row per option per quotes run.
+CREATE TABLE IF NOT EXISTS option_quotes (
+    run_id           BIGINT  NOT NULL REFERENCES collector_runs (run_id),
+    instrument_id    INTEGER NOT NULL REFERENCES instruments (instrument_id),
+    exchange_ts_ms   BIGINT  NOT NULL,     -- Deribit creation_timestamp for this row
+    recv_ts_ms       BIGINT  NOT NULL,     -- when our collector received the response; row is "known" at this time
+    bid_price        DOUBLE PRECISION,     -- coin per contract; NULL if no bid
+    ask_price        DOUBLE PRECISION,     -- coin per contract; NULL if no ask
+    bid_amount       DOUBLE PRECISION,     -- contracts (= coin); NULL for source 'book_summary'
+    ask_amount       DOUBLE PRECISION,     -- contracts (= coin); NULL for source 'book_summary'
+    mark_price       DOUBLE PRECISION,     -- coin; Deribit fair value
+    mark_iv_pct      DOUBLE PRECISION,     -- percent
+    bid_iv_pct       DOUBLE PRECISION,     -- percent; NULL for source 'book_summary'
+    ask_iv_pct       DOUBLE PRECISION,     -- percent; NULL for source 'book_summary'
+    underlying_price DOUBLE PRECISION,     -- USD; the forward F Deribit uses for this expiry (Black-76 input)
+    underlying_index TEXT,                 -- source of F: a future (BTC-25DEC26) or synthetic (SYN.BTC-...)
+    index_price      DOUBLE PRECISION,     -- USD; spot index (Deribit estimated_delivery_price)
+    interest_rate    DOUBLE PRECISION,     -- decimal; rate Deribit uses in its IV calculation
+    open_interest    DOUBLE PRECISION,     -- coin
+    volume_24h       DOUBLE PRECISION,     -- coin, rolling 24h
+    volume_24h_usd   DOUBLE PRECISION,     -- USD, rolling 24h
+    last_price       DOUBLE PRECISION,     -- coin; may be stale, never use as a quote
+    source           TEXT    NOT NULL CHECK (source IN ('book_summary', 'ticker')),
+    PRIMARY KEY (run_id, instrument_id)
+);
+CREATE INDEX IF NOT EXISTS option_quotes_instr_ts ON option_quotes (instrument_id, exchange_ts_ms);
+
+-- Futures and perpetual book summary snapshots: one row per future per quotes run.
+CREATE TABLE IF NOT EXISTS future_quotes (
+    run_id          BIGINT  NOT NULL REFERENCES collector_runs (run_id),
+    instrument_id   INTEGER NOT NULL REFERENCES instruments (instrument_id),
+    exchange_ts_ms  BIGINT  NOT NULL,
+    recv_ts_ms      BIGINT  NOT NULL,
+    bid_price       DOUBLE PRECISION,      -- USD per coin; NULL if no bid
+    ask_price       DOUBLE PRECISION,      -- USD per coin; NULL if no ask
+    bid_amount      DOUBLE PRECISION,      -- USD; NULL for source 'book_summary'
+    ask_amount      DOUBLE PRECISION,      -- USD; NULL for source 'book_summary'
+    mark_price      DOUBLE PRECISION,      -- USD
+    index_price     DOUBLE PRECISION,      -- USD; spot index (estimated_delivery_price)
+    open_interest   DOUBLE PRECISION,      -- USD (coin for options: watch units)
+    volume_24h      DOUBLE PRECISION,      -- coin, rolling 24h
+    volume_24h_usd  DOUBLE PRECISION,      -- USD, rolling 24h
+    funding_8h      DOUBLE PRECISION,      -- decimal; perpetual only
+    current_funding DOUBLE PRECISION,      -- decimal; perpetual only
+    last_price      DOUBLE PRECISION,      -- USD
+    source          TEXT    NOT NULL CHECK (source IN ('book_summary', 'ticker')),
+    PRIMARY KEY (run_id, instrument_id)
+);
+CREATE INDEX IF NOT EXISTS future_quotes_instr_ts ON future_quotes (instrument_id, exchange_ts_ms);
+
+-- Public trades, options and futures.
+CREATE TABLE IF NOT EXISTS trades (
+    trade_id       TEXT    PRIMARY KEY,    -- Deribit unique id; dedupes overlapping fetch windows
+    trade_seq      BIGINT  NOT NULL,       -- per-instrument sequence; a jump means missed trades
+    instrument_id  INTEGER NOT NULL REFERENCES instruments (instrument_id),
+    exchange_ts_ms BIGINT  NOT NULL,
+    price          DOUBLE PRECISION NOT NULL,  -- coin for options, USD for futures
+    amount         DOUBLE PRECISION NOT NULL,  -- coin (contracts) for options, USD for futures
+    direction      TEXT    NOT NULL CHECK (direction IN ('buy', 'sell')),  -- taker side
+    mark_price     DOUBLE PRECISION,       -- same units as price
+    index_price    DOUBLE PRECISION,       -- USD
+    iv_pct         DOUBLE PRECISION,       -- percent; options only
+    tick_direction SMALLINT,               -- 0 plus tick, 1 zero-plus, 2 minus, 3 zero-minus
+    liquidation    TEXT,                   -- NULL, 'M', 'T' or 'MT' (which side was liquidated)
+    block_trade_id TEXT,                   -- set for off-book block trades
+    combo_id       TEXT,                   -- set if the trade is one leg of a combo
+    run_id         BIGINT  NOT NULL REFERENCES collector_runs (run_id)  -- run that first inserted it
+);
+CREATE INDEX IF NOT EXISTS trades_instr_ts ON trades (instrument_id, exchange_ts_ms);
+CREATE INDEX IF NOT EXISTS trades_ts ON trades (exchange_ts_ms);
+
+-- Spot index series. The endpoint returns no timestamp, so recv_ts_ms is the timestamp
+-- (accurate to within request latency).
+CREATE TABLE IF NOT EXISTS index_prices (
+    index_name               TEXT   NOT NULL,  -- 'btc_usd' or 'eth_usd'
+    recv_ts_ms               BIGINT NOT NULL,
+    index_price              DOUBLE PRECISION NOT NULL,  -- USD
+    estimated_delivery_price DOUBLE PRECISION,           -- USD
+    run_id                   BIGINT NOT NULL REFERENCES collector_runs (run_id),
+    PRIMARY KEY (index_name, recv_ts_ms)
+);
