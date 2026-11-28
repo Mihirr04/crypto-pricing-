@@ -63,6 +63,75 @@ def test_bars_1s_without_dedupe_would_double_count() -> None:
     assert b.bars_1s(b.dedupe(trades))[0][3] == 10.0
 
 
+def test_bar_accumulator_split_pages_equal_single_pass() -> None:
+    trades = [tr("1", 1_000, 1, price=100.0), tr("2", 1_400, 2, price=101.0),
+              tr("3", 1_400, 3, price=102.0), tr("4", 2_100, 4, price=103.0)]
+    acc = b.BarAccumulator()
+    acc.add(trades[2:])  # later page first, and a second split across pages
+    acc.add(trades[:2])
+    assert acc.rows() == b.bars_1s(trades)
+    assert acc.rows()[0] == (1_000, 102.0, 1_400, 30.0, 3)
+
+
+def test_seq_gaps_of_accepts_plain_ints() -> None:
+    assert b.seq_gaps_of([3, 1, 2, 7]) == 3
+
+
+class PagedFakeClient:
+    """Serves canned pages; records start_timestamp per request."""
+
+    def __init__(self, pages: list[dict]) -> None:
+        self.pages, self.starts = pages, []
+
+    def get(self, method, stats, **params):
+        self.starts.append(params["start_timestamp"])
+        return self.pages[len(self.starts) - 1], 0
+
+
+def test_stream_trades_dedupes_only_restart_millisecond() -> None:
+    client = PagedFakeClient([
+        {"trades": [tr("a", 10, 1), tr("b", 20, 2), tr("c", 20, 3)], "has_more": True},
+        {"trades": [tr("b", 20, 2), tr("c", 20, 3), tr("d", 20, 4), tr("e", 30, 5)], "has_more": False},
+    ])
+    seen: list[str] = []
+    n, truncated = b.stream_trades(client, None, "m", 0, 100, 10,
+                                   lambda page: seen.extend(t["trade_id"] for t in page))
+    assert client.starts == [0, 20]
+    assert seen == ["a", "b", "c", "d", "e"]  # b, c repeated at restart ms are dropped; d kept
+    assert (n, truncated) == (5, False)
+
+
+def test_stream_trades_flags_truncation_at_page_cap() -> None:
+    client = PagedFakeClient([{"trades": [tr("a", 10, 1)], "has_more": True},
+                              {"trades": [tr("b", 20, 2)], "has_more": True}])
+    n, truncated = b.stream_trades(client, None, "m", 0, 100, 2, lambda page: None)
+    assert (n, truncated) == (2, True)
+
+
+def test_default_jobs_exclude_perpetuals() -> None:
+    args = b.parse_args(["--start", "2026-11-25", "--end", "2026-11-26"])
+    assert args.jobs == [b.JOB_OPTIONS, b.JOB_FUTURES]
+    assert b.parse_args(["--start", "2026-11-25", "--end", "2026-11-26", "--jobs", b.JOB_PERP]).jobs == [b.JOB_PERP]
+
+
+def test_insert_many_writes_rows_in_key_order(monkeypatch) -> None:
+    from src.collect import collector as c
+
+    captured: list = []
+
+    class Cur:
+        rowcount = 0
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def executemany(self, sql, rows): captured.extend(rows)
+
+    class Conn:
+        def cursor(self): return Cur()
+
+    c.insert_many(Conn(), "t", ("a", "b", "c"), [("z", 1, None), ("a", 2, None), ("m", 0, 5)])
+    assert [r[0] for r in captured] == ["a", "m", "z"]  # same lock order in every writer
+
+
 class FakeResponse:
     def __init__(self, status: int, body: dict) -> None:
         self.status_code, self._body = status, body

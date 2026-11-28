@@ -69,9 +69,13 @@ def insert_many(conn: psycopg.Connection, table: str, cols: tuple[str, ...], row
     """INSERT ... ON CONFLICT DO NOTHING. Returns rows actually inserted.
 
     table and cols are module constants, never user input, so f-string SQL is safe here.
+    Rows are written in order of their first two columns (the leading primary-key columns of
+    every table that uses this), so concurrent writers (live collector and backfill) take
+    row locks in the same order and cannot deadlock each other.
     """
     if not rows:
         return 0
+    rows = sorted(rows, key=lambda r: r[:2])
     sql = (
         f"INSERT INTO {table} ({', '.join(cols)}) "
         f"VALUES ({', '.join(['%s'] * len(cols))}) ON CONFLICT DO NOTHING"
@@ -122,7 +126,9 @@ def upsert_instruments(conn: psycopg.Connection, rows: list[tuple]) -> int:
     """Insert new instruments; refresh specs, is_active and last_seen on existing ones.
 
     first_seen_ts_ms is never overwritten. Rows are never deleted.
+    Written in instrument_id order so concurrent upserts lock rows in the same order (no deadlock).
     """
+    rows = sorted(rows, key=lambda r: r[0])
     update_cols = [c for c in INSTRUMENT_COLS if c not in ("instrument_id", "first_seen_ts_ms")]
     sql = (
         f"INSERT INTO instruments ({', '.join(INSTRUMENT_COLS)}) "

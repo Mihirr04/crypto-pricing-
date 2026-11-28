@@ -20,6 +20,11 @@ stale. The basis must be measured with both prices at the same moment: take t0 =
 dated future's last trade at or before t (`last_trade_ts_ms`), and use
 `F_T(t0) * perp(t+N) / perp(t0)`. Mixing a stale F_T with a fresh perp would corrupt the basis.
 
+**Required output column:** every markout row must store the basis staleness `t - t0` (ms).
+Back-month futures can go minutes without a trade, so a markout built on an old basis is less
+reliable. Storing `t - t0` lets stale-basis markouts be filtered or down-weighted, and lets us
+report how sensitive results are to the staleness cutoff.
+
 **IV:** held at the latest option snapshot at or before t (no lookahead).
 **Fair value at t+N:** Black-76 with that forward and that IV.
 
@@ -28,6 +33,15 @@ vol moves.
 
 **Data dependency:** this needs perpetual prices. The live collector stores raw perpetual trades
 going forward. A historical perpetual backfill is not decided yet.
+
+## Backfill data quality caveats
+- **Gap-check blind spot.** The `trade_seq` check counts missing sequence numbers between an
+  instrument's first and last trade in the checked window. Trades missing before the first or
+  after the last observed trade cannot be detected. Checking consecutive days together covers
+  day boundaries, but not the start of the first day or the end of the last.
+- **`collector_runs.n_rows` on redone days.** When a backfill day is redone, `n_rows` counts only
+  rows that were new in that attempt (trades already present are skipped by the primary key),
+  not the day's total. For day totals, count rows in `trades` or `futures_bars_1s` directly.
 
 ## Possible later upgrade (not built)
 Deribit's WebSocket mark price channel (`markprice.options.<index_name>`) streams option mark

@@ -26,10 +26,12 @@ CREATE TABLE IF NOT EXISTS collector_runs (
 );
 -- Job values. Dropped and re-added so that re-running this file updates an existing table.
 -- Live (5-minute): instruments, quotes, trades, index.
--- Backfill (one row per UTC day): backfill_option_trades, backfill_futures_bars.
+-- Backfill (one row per UTC day): backfill_option_trades, backfill_futures_bars, backfill_perp_bars.
+-- n_rows on a redone backfill day counts only rows new in that attempt, not the day's total.
 ALTER TABLE collector_runs DROP CONSTRAINT IF EXISTS collector_runs_job_check;
 ALTER TABLE collector_runs ADD CONSTRAINT collector_runs_job_check CHECK (job IN (
-    'instruments', 'quotes', 'trades', 'index', 'backfill_option_trades', 'backfill_futures_bars'));
+    'instruments', 'quotes', 'trades', 'index',
+    'backfill_option_trades', 'backfill_futures_bars', 'backfill_perp_bars'));
 
 -- Contract specifications. Rows are never deleted; delisted/expired instruments get is_active = FALSE.
 CREATE TABLE IF NOT EXISTS instruments (
@@ -127,9 +129,11 @@ CREATE TABLE IF NOT EXISTS trades (
 CREATE INDEX IF NOT EXISTS trades_instr_ts ON trades (instrument_id, exchange_ts_ms);
 CREATE INDEX IF NOT EXISTS trades_ts ON trades (exchange_ts_ms);
 
--- 1-second bars of DATED futures (no perpetuals), built by the backfill from history.deribit.com
--- trades. Only seconds with at least one trade are stored; readers take the latest bar at or
--- before a time. Block trades and combo legs are excluded (negotiated prices, not on-book).
+-- 1-second bars of dated futures (job backfill_futures_bars) and of BTC-/ETH-PERPETUAL
+-- (job backfill_perp_bars), built by the backfill from history.deribit.com trades. Filter by
+-- instruments.settlement_period to separate them. Only seconds with at least one trade are
+-- stored; readers take the latest bar at or before a time. Block trades and combo legs are
+-- excluded (negotiated prices, not on-book).
 CREATE TABLE IF NOT EXISTS futures_bars_1s (
     instrument_id    INTEGER NOT NULL REFERENCES instruments (instrument_id),
     bar_start_ms     BIGINT  NOT NULL,           -- UTC second start; bar covers [start, start + 1000)

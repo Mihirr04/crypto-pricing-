@@ -2,12 +2,14 @@
 
 Jobs, one UTC day at a time, per currency (BTC, ETH):
 - backfill_option_trades: every option trade of the day into `trades`.
-- backfill_futures_bars:  1-second bars of every DATED future alive that day into `futures_bars_1s`
-                          (perpetuals are never fetched).
+- backfill_futures_bars:  1-second bars of every DATED future alive that day into `futures_bars_1s`.
+- backfill_perp_bars:     1-second bars of <currency>-PERPETUAL into `futures_bars_1s`, streamed.
+                          Not in the default job list: run it explicitly with --jobs.
 
 Usage, from the repo root (dates are UTC, inclusive):
     .venv\\Scripts\\python.exe -m src.collect.backfill --start 2026-11-25 --end 2026-11-26
-    .venv\\Scripts\\python.exe -m src.collect.backfill            # default: last 365 days to yesterday
+    .venv\\Scripts\\python.exe -m src.collect.backfill            # options + dated futures, 365 days
+    .venv\\Scripts\\python.exe -m src.collect.backfill --jobs backfill_perp_bars
 
 Guarantees and assumptions:
 - One transaction per (day, currency, job), logged as one collector_runs row with
@@ -25,12 +27,13 @@ import argparse
 import datetime as dt
 import logging
 import sys
-from typing import Any
+from array import array
+from typing import Any, Callable, Iterable
 
 import psycopg
 
 from src.collect.collector import (
-    MAX_TRADE_PAGES, TRADE_COLS, JobResult, code_version, fetch_paged, finish_run, insert_many,
+    MAX_TRADE_PAGES, TRADE_COLS, TRADE_PAGE_SIZE, JobResult, code_version, fetch_paged, finish_run, insert_many,
     instrument_row, resolve_ids, setup_logging, trade_row, upsert_instruments,
 )
 from src.collect.deribit_client import BASE_URL, HISTORY_URL, DeribitClient, RequestStats, now_ms
@@ -41,6 +44,8 @@ MIN_INTERVAL_S = 0.2  # 5 requests/s
 CURRENCIES = ("BTC", "ETH")
 JOB_OPTIONS = "backfill_option_trades"
 JOB_FUTURES = "backfill_futures_bars"
+JOB_PERP = "backfill_perp_bars"
+PERP_MAX_PAGES = 5000  # 5M trades/day; BTC-PERPETUAL measured ~770 pages on 2026-11-27
 BAR_COLS = ("instrument_id", "bar_start_ms", "last_price", "last_trade_ts_ms", "volume_usd",
             "n_trades", "run_id")
 
@@ -65,36 +70,86 @@ def dedupe(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def seq_gaps(trades: list[dict[str, Any]]) -> int:
-    """Number of trade_seq values missing between the first and last trade of ONE instrument.
+def seq_gaps_of(seqs: Iterable[int]) -> int:
+    """Number of sequence values missing between the smallest and largest of ONE instrument.
 
     Sorted unique seqs s_1 < ... < s_n: gaps = sum over i of (s_{i+1} - s_i - 1).
+    Blind spot: trades missing before s_1 or after s_n cannot be detected.
     """
-    seqs = sorted({t["trade_seq"] for t in trades})
-    return sum(b - a - 1 for a, b in zip(seqs, seqs[1:]))
+    s = sorted(set(seqs))
+    return sum(b - a - 1 for a, b in zip(s, s[1:]))
+
+
+def seq_gaps(trades: list[dict[str, Any]]) -> int:
+    """seq_gaps_of applied to the trade_seq values of ONE instrument's trades."""
+    return seq_gaps_of(t["trade_seq"] for t in trades)
+
+
+class BarAccumulator:
+    """1-second bars built incrementally from deduplicated trades of ONE instrument.
+
+    Bar s covers s <= timestamp < s + 1000. The bar's last trade is the one with the largest
+    (timestamp, trade_seq), so the result does not depend on input order or on how pages split
+    a second. Block trades and combo legs are excluded (negotiated prices, not on-book).
+    """
+
+    def __init__(self) -> None:
+        self._bars: dict[int, list] = {}  # s -> [(ts, seq) of last trade, last price, volume, count]
+
+    def add(self, trades: Iterable[dict[str, Any]]) -> None:
+        for t in trades:
+            if t.get("block_trade_id") or t.get("combo_id"):
+                continue
+            key = (t["timestamp"], t["trade_seq"])
+            s = t["timestamp"] - t["timestamp"] % 1000
+            b = self._bars.get(s)
+            if b is None:
+                self._bars[s] = [key, t["price"], t["amount"], 1]
+            else:
+                if key > b[0]:
+                    b[0], b[1] = key, t["price"]
+                b[2] += t["amount"]
+                b[3] += 1
+
+    def rows(self) -> list[tuple[int, float, int, float, int]]:
+        """Sorted (bar_start_ms, last_price, last_trade_ts_ms, volume_usd, n_trades)."""
+        return [(s, b[1], b[0][0], b[2], b[3]) for s, b in sorted(self._bars.items())]
 
 
 def bars_1s(trades: list[dict[str, Any]]) -> list[tuple[int, float, int, float, int]]:
-    """1-second bars from deduplicated trades of ONE instrument.
+    """1-second bars from a complete list of deduplicated trades of ONE instrument."""
+    acc = BarAccumulator()
+    acc.add(trades)
+    return acc.rows()
 
-    Bar s covers s <= timestamp < s + 1000. Trades are ordered by (timestamp, trade_seq) so the
-    last trade in a bar is well defined even within one millisecond. Block trades and combo legs
-    are excluded (negotiated prices, not on-book).
-    Returns sorted (bar_start_ms, last_price, last_trade_ts_ms, volume_usd, n_trades).
+
+def stream_trades(client: DeribitClient, stats: RequestStats, method: str, from_ms: int, to_ms: int,
+                  max_pages: int, on_page: Callable[[list[dict[str, Any]]], None],
+                  **params: Any) -> tuple[int, bool]:
+    """Page through a time-paged trades endpoint oldest first, passing each page's NEW trades to
+    on_page. Returns (unique trades seen, truncated). Memory use is one page.
+
+    Pages restart at the last trade's timestamp (inclusive), so no same-millisecond trade is
+    skipped. The only possible repeats are trades at exactly that restart millisecond, so only
+    their trade_ids are remembered for dedupe.
     """
-    bars: dict[int, list] = {}
-    for t in sorted(trades, key=lambda t: (t["timestamp"], t["trade_seq"])):
-        if t.get("block_trade_id") or t.get("combo_id"):
-            continue
-        s = t["timestamp"] - t["timestamp"] % 1000
-        b = bars.get(s)
-        if b is None:
-            bars[s] = [t["price"], t["timestamp"], t["amount"], 1]
-        else:
-            b[0], b[1] = t["price"], t["timestamp"]
-            b[2] += t["amount"]
-            b[3] += 1
-    return [(s, b[0], b[1], b[2], b[3]) for s, b in sorted(bars.items())]
+    start, boundary_ids, n = from_ms, set(), 0
+    for _ in range(max_pages):
+        result, _ = client.get(method, stats, start_timestamp=start, end_timestamp=to_ms,
+                               count=TRADE_PAGE_SIZE, sorting="asc", **params)
+        batch = result["trades"]
+        new = [t for t in batch if t["trade_id"] not in boundary_ids]
+        n += len(new)
+        if new:
+            on_page(new)
+        if not result["has_more"] or not batch:
+            return n, False
+        last = batch[-1]["timestamp"]
+        if last <= start:  # a full page inside one millisecond: cannot advance without skipping
+            return n, True
+        boundary_ids = {t["trade_id"] for t in batch if t["timestamp"] == last}
+        start = last
+    return n, True
 
 
 # ---------------------------------------------------------------- instruments
@@ -165,7 +220,42 @@ def job_futures_bars(conn: psycopg.Connection, client: DeribitClient, currency: 
                      note=f"{len(instruments)} dated futures, {n_trades} trades, seq_gaps={gaps}")
 
 
-JOBS = {JOB_OPTIONS: job_option_trades, JOB_FUTURES: job_futures_bars}
+def job_perp_bars(conn: psycopg.Connection, client: DeribitClient, currency: str,
+                  day_ms: int, run_id: int, stats: RequestStats) -> JobResult:
+    """1-second bars of <currency>-PERPETUAL for one day, streamed page by page.
+
+    A BTC perpetual day is ~770k trades (~770 requests), too many to hold in memory as dicts,
+    so pages are aggregated as they arrive. trade_seq values are kept in a compact int array
+    (8 bytes each) for the gap check.
+    """
+    end = day_ms + DAY_MS - 1
+    name = f"{currency}-PERPETUAL"
+    row = conn.execute("SELECT instrument_id FROM instruments WHERE instrument_name = %s", (name,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"{name} not in instruments")
+    iid = row[0]
+    acc, seqs = BarAccumulator(), array("q")
+
+    def on_page(trades: list[dict[str, Any]]) -> None:
+        acc.add(trades)
+        seqs.extend(t["trade_seq"] for t in trades)
+
+    n_trades, truncated = stream_trades(client, stats, "get_last_trades_by_instrument_and_time",
+                                        day_ms, end, PERP_MAX_PAGES, on_page, instrument_name=name)
+    gaps = seq_gaps_of(seqs)
+    rows = [(iid, *bar, run_id) for bar in acc.rows()]
+    conn.execute(
+        "DELETE FROM futures_bars_1s WHERE instrument_id = %s AND bar_start_ms BETWEEN %s AND %s",
+        (iid, day_ms, end),
+    )
+    n = insert_many(conn, "futures_bars_1s", BAR_COLS, rows)
+    return JobResult(n_rows=n, partial=truncated, trades_from_ts_ms=day_ms, trades_to_ts_ms=end,
+                     trades_truncated=truncated,
+                     note=f"{name}, {n_trades} trades, seq_gaps={gaps}")
+
+
+JOBS = {JOB_OPTIONS: job_option_trades, JOB_FUTURES: job_futures_bars, JOB_PERP: job_perp_bars}
+DEFAULT_JOBS = [JOB_OPTIONS, JOB_FUTURES]  # perpetual bars only when asked for with --jobs
 
 
 # ---------------------------------------------------------------- run bookkeeping
@@ -230,7 +320,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--start", type=dt.date.fromisoformat, default=yesterday - dt.timedelta(days=364))
     p.add_argument("--end", type=dt.date.fromisoformat, default=yesterday)
     p.add_argument("--currencies", nargs="+", default=list(CURRENCIES), choices=CURRENCIES)
-    p.add_argument("--jobs", nargs="+", default=list(JOBS), choices=list(JOBS))
+    p.add_argument("--jobs", nargs="+", default=DEFAULT_JOBS, choices=list(JOBS))
     args = p.parse_args(argv)
     if args.end < args.start:
         p.error("--end is before --start")
