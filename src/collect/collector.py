@@ -13,7 +13,10 @@ Assumptions (stated explicitly, see docs/data_collection.md):
 - Values are stored in Deribit's units (coin for option prices, USD for futures, IV in percent).
 """
 import json
+import logging
 import subprocess
+import sys
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -30,6 +33,9 @@ TRADE_OVERLAP_MS = 60_000
 FIRST_TRADE_LOOKBACK_MS = SLOT_MS  # first ever trades run covers the last 5 minutes
 TRADE_PAGE_SIZE = 1000             # Deribit maximum
 MAX_TRADE_PAGES = 100              # per kind per run; beyond this the window is marked truncated
+LOG_DIR = REPO_ROOT / "logs"
+
+log = logging.getLogger("collector")
 
 
 @dataclass
@@ -86,12 +92,25 @@ INSTRUMENT_COLS = (
 )
 
 
+def instrument_type_of(i: dict[str, Any]) -> str:
+    """'reversed' (inverse) or 'linear'.
+
+    Live records carry instrument_type. history.deribit.com records do not: futures carry the
+    older future_type (same meaning), options carry neither. Assumption for that case: a contract
+    settled in its own base coin is inverse ('reversed'); otherwise (e.g. USDC-settled) 'linear'.
+    """
+    explicit = i.get("instrument_type") or i.get("future_type")
+    if explicit:
+        return explicit
+    return "reversed" if i["settlement_currency"] == i["base_currency"] else "linear"
+
+
 def instrument_row(i: dict[str, Any], seen_ms: int) -> tuple:
     """Map a get_instruments / get_instrument record to an instruments row (order = INSTRUMENT_COLS)."""
     steps = i.get("tick_size_steps")
     return (
         i["instrument_id"], i["instrument_name"], i["kind"], i["base_currency"],
-        i["settlement_currency"], i["instrument_type"], i.get("option_type"), i.get("strike"),
+        i["settlement_currency"], instrument_type_of(i), i.get("option_type"), i.get("strike"),
         i["expiration_timestamp"], i["settlement_period"], i["creation_timestamp"], i["tick_size"],
         json.dumps(steps) if steps is not None else None, i["contract_size"], i["min_trade_amount"],
         i.get("maker_commission"), i.get("taker_commission"), i["price_index"], i["is_active"],
@@ -227,17 +246,25 @@ def trade_row(t: dict[str, Any], instrument_id: int, run_id: int) -> tuple:
 
 def fetch_trades(client: DeribitClient, stats: RequestStats, currency: str, kind: str,
                  from_ms: int, to_ms: int) -> tuple[list[dict[str, Any]], bool]:
-    """All trades with from_ms <= timestamp <= to_ms, oldest first. Returns (trades, truncated).
+    """All trades of one currency and kind with from_ms <= timestamp <= to_ms. See fetch_paged."""
+    return fetch_paged(client, stats, "get_last_trades_by_currency_and_time", from_ms, to_ms,
+                       currency=currency, kind=kind)
+
+
+def fetch_paged(client: DeribitClient, stats: RequestStats, method: str, from_ms: int, to_ms: int,
+                **params: Any) -> tuple[list[dict[str, Any]], bool]:
+    """All trades from a time-paged trades endpoint, oldest first. Returns (trades, truncated).
 
     Each page restarts at the last trade's timestamp (inclusive), so trades sharing that
-    millisecond are refetched rather than skipped; the primary key drops the repeats.
+    millisecond are refetched rather than skipped. The result can therefore contain repeated
+    trade_ids: the trades primary key drops them, other consumers must dedupe.
     """
     out: list[dict[str, Any]] = []
     start = from_ms
     for _ in range(MAX_TRADE_PAGES):
         result, _ = client.get(
-            "get_last_trades_by_currency_and_time", stats, currency=currency, kind=kind,
-            start_timestamp=start, end_timestamp=to_ms, count=TRADE_PAGE_SIZE, sorting="asc",
+            method, stats, start_timestamp=start, end_timestamp=to_ms,
+            count=TRADE_PAGE_SIZE, sorting="asc", **params,
         )
         batch = result["trades"]
         out += batch
@@ -298,6 +325,19 @@ JOBS: tuple[tuple[str, JobFn], ...] = (
 )
 
 
+def finish_run(conn: psycopg.Connection, run_id: int, status: str, stats: RequestStats,
+               res: JobResult, error: str | None) -> None:
+    """Record a job's outcome on its collector_runs row and commit."""
+    conn.execute(
+        "UPDATE collector_runs SET finished_ts_ms = %s, status = %s, n_requests = %s, n_errors = %s, "
+        "n_rows = %s, trades_from_ts_ms = %s, trades_to_ts_ms = %s, trades_truncated = %s, error = %s "
+        "WHERE run_id = %s",
+        (now_ms(), status, stats.n_requests, stats.n_errors, res.n_rows, res.trades_from_ts_ms,
+         res.trades_to_ts_ms, res.trades_truncated, error, run_id),
+    )
+    conn.commit()
+
+
 def run_job(conn: psycopg.Connection, client: DeribitClient, job: str, fn: JobFn,
             currency: str, slot_ms: int, version: str | None) -> None:
     """Log a 'running' row, run the job in one transaction, then record the outcome.
@@ -313,7 +353,7 @@ def run_job(conn: psycopg.Connection, client: DeribitClient, job: str, fn: JobFn
     ).fetchone()
     conn.commit()
     if row is None:
-        print(f"{currency} {job:<11} skipped: slot already collected")
+        log.info("%s %-11s skipped: slot already collected", currency, job)
         return
     run_id = row[0]
     stats = RequestStats()
@@ -324,27 +364,49 @@ def run_job(conn: psycopg.Connection, client: DeribitClient, job: str, fn: JobFn
     except Exception as exc:  # any failure: drop this job's data, record why, carry on with other jobs
         conn.rollback()
         res, status, error = JobResult(n_rows=0), "failed", f"{type(exc).__name__}: {exc}"
-    conn.execute(
-        "UPDATE collector_runs SET finished_ts_ms = %s, status = %s, n_requests = %s, n_errors = %s, "
-        "n_rows = %s, trades_from_ts_ms = %s, trades_to_ts_ms = %s, trades_truncated = %s, error = %s "
-        "WHERE run_id = %s",
-        (now_ms(), status, stats.n_requests, stats.n_errors, res.n_rows, res.trades_from_ts_ms,
-         res.trades_to_ts_ms, res.trades_truncated, error, run_id),
-    )
-    conn.commit()
-    print(f"{currency} {job:<11} {status:<7} rows={res.n_rows:<6} requests={stats.n_requests} "
-          f"errors={stats.n_errors} {res.note}{' ' + error if error else ''}")
+    finish_run(conn, run_id, status, stats, res, error)
+    log.log(logging.ERROR if status == "failed" else logging.INFO,
+            "%s %-11s %-7s rows=%-6d requests=%d errors=%d %s%s", currency, job, status, res.n_rows,
+            stats.n_requests, stats.n_errors, res.note, f" {error}" if error else "")
 
 
-def main() -> None:
-    client = DeribitClient()
-    version = code_version()
+def setup_logging(prefix: str = "collector") -> None:
+    """Append to logs/<prefix>_YYYYMMDD.log (UTC date). Also echo to the console when one exists
+    (pythonw.exe under Task Scheduler has no console, so sys.stdout is None there)."""
+    LOG_DIR.mkdir(exist_ok=True)
+    logging.Formatter.converter = time.gmtime  # log timestamps in UTC, matching the data
+    fmt = logging.Formatter("%(asctime)sZ %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    handlers: list[logging.Handler] = [
+        logging.FileHandler(LOG_DIR / f"{prefix}_{time.strftime('%Y%m%d', time.gmtime())}.log",
+                            encoding="utf-8")
+    ]
+    if sys.stdout is not None:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    for h in handlers:
+        h.setFormatter(fmt)
+        log.addHandler(h)
+    log.setLevel(logging.INFO)
+
+
+def main() -> int:
+    """One collection pass. Returns a process exit code: 0 ok, 1 if the pass could not run at all
+    (e.g. database unreachable). Individual job failures are logged and do not change the code."""
+    setup_logging()
     slot = slot_start(now_ms())
-    with connect() as conn:
-        for currency in CURRENCIES:
-            for job, fn in JOBS:
-                run_job(conn, client, job, fn, currency, slot, version)
+    log.info("pass start slot=%d", slot)
+    try:
+        client = DeribitClient()
+        version = code_version()
+        with connect() as conn:
+            for currency in CURRENCIES:
+                for job, fn in JOBS:
+                    run_job(conn, client, job, fn, currency, slot, version)
+    except Exception:  # e.g. database down: nothing can be recorded in collector_runs, so log it
+        log.exception("pass aborted")
+        return 1
+    log.info("pass end")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

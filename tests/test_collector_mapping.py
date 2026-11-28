@@ -79,6 +79,14 @@ def test_instrument_row_missing_tick_steps_is_sql_null() -> None:
     assert row["tick_size_steps"] is None  # SQL NULL, not the JSON string 'null'
 
 
+def test_instrument_type_fallbacks_for_history_records() -> None:
+    base = {k: v for k, v in OPTION_INSTRUMENT.items() if k != "instrument_type"}
+    assert c.instrument_type_of(OPTION_INSTRUMENT) == "reversed"              # live: explicit field
+    assert c.instrument_type_of({**base, "future_type": "linear"}) == "linear"  # history future
+    assert c.instrument_type_of(base) == "reversed"                           # BTC settled in BTC
+    assert c.instrument_type_of({**base, "settlement_currency": "USDC"}) == "linear"
+
+
 def test_option_quote_row_maps_fields_and_units() -> None:
     row = as_dict(c.OPTION_QUOTE_COLS, c.option_quote_row(OPTION_SUMMARY, 7, run_id=3, recv_ms=999))
     assert (row["run_id"], row["instrument_id"], row["recv_ts_ms"]) == (3, 7, 999)

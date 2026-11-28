@@ -8,9 +8,9 @@
 -- One row per execution of one collector job for one currency. Used for gap detection.
 CREATE TABLE IF NOT EXISTS collector_runs (
     run_id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    job               TEXT    NOT NULL CHECK (job IN ('instruments', 'quotes', 'trades', 'index')),
+    job               TEXT    NOT NULL,  -- allowed values: see collector_runs_job_check below
     currency          TEXT    NOT NULL CHECK (currency IN ('BTC', 'ETH')),
-    scheduled_ts_ms   BIGINT  NOT NULL,  -- 5-minute grid slot this run covers
+    scheduled_ts_ms   BIGINT  NOT NULL,  -- live jobs: 5-minute grid slot; backfill jobs: UTC day start
     started_ts_ms     BIGINT  NOT NULL,  -- collector clock, UTC
     finished_ts_ms    BIGINT,            -- NULL while running; stays NULL if the process crashed
     status            TEXT    NOT NULL CHECK (status IN ('running', 'ok', 'partial', 'failed')),
@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS collector_runs (
     code_version      TEXT,              -- git commit hash of the collector, '+dirty' if uncommitted changes
     UNIQUE (job, currency, scheduled_ts_ms)
 );
+-- Job values. Dropped and re-added so that re-running this file updates an existing table.
+-- Live (5-minute): instruments, quotes, trades, index.
+-- Backfill (one row per UTC day): backfill_option_trades, backfill_futures_bars.
+ALTER TABLE collector_runs DROP CONSTRAINT IF EXISTS collector_runs_job_check;
+ALTER TABLE collector_runs ADD CONSTRAINT collector_runs_job_check CHECK (job IN (
+    'instruments', 'quotes', 'trades', 'index', 'backfill_option_trades', 'backfill_futures_bars'));
 
 -- Contract specifications. Rows are never deleted; delisted/expired instruments get is_active = FALSE.
 CREATE TABLE IF NOT EXISTS instruments (
@@ -120,6 +126,20 @@ CREATE TABLE IF NOT EXISTS trades (
 );
 CREATE INDEX IF NOT EXISTS trades_instr_ts ON trades (instrument_id, exchange_ts_ms);
 CREATE INDEX IF NOT EXISTS trades_ts ON trades (exchange_ts_ms);
+
+-- 1-second bars of DATED futures (no perpetuals), built by the backfill from history.deribit.com
+-- trades. Only seconds with at least one trade are stored; readers take the latest bar at or
+-- before a time. Block trades and combo legs are excluded (negotiated prices, not on-book).
+CREATE TABLE IF NOT EXISTS futures_bars_1s (
+    instrument_id    INTEGER NOT NULL REFERENCES instruments (instrument_id),
+    bar_start_ms     BIGINT  NOT NULL,           -- UTC second start; bar covers [start, start + 1000)
+    last_price       DOUBLE PRECISION NOT NULL,  -- USD per coin, last trade in the bar (by trade_seq)
+    last_trade_ts_ms BIGINT  NOT NULL,           -- time of that trade; last_price is known only from here
+    volume_usd       DOUBLE PRECISION NOT NULL,  -- sum of trade amounts (inverse futures trade in USD)
+    n_trades         INTEGER NOT NULL,
+    run_id           BIGINT  NOT NULL REFERENCES collector_runs (run_id),
+    PRIMARY KEY (instrument_id, bar_start_ms)
+);
 
 -- Spot index series. The endpoint returns no timestamp, so recv_ts_ms is the timestamp
 -- (accurate to within request latency).

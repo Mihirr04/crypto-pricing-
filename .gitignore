@@ -15,3 +15,6 @@ __pycache__/
 
 # Raw data
 data/
+
+# Collector logs
+logs/

@@ -2,17 +2,32 @@
 
 ## Phase 3 markouts (planned, not built)
 Markouts need an option's fair value at t+N after each trade (e.g. N = 1 s, 10 s, 60 s).
-Option quotes are only 5-minute snapshots, so the plan is:
+Option quotes are only 5-minute snapshots, so fair value at t+N is rebuilt from futures data.
 
-- **Forward at t+N:** last futures trade price at or before t+N, from the dated future matching
-  the option's `underlying_index`. Futures quotes are also 5-minute snapshots, so trades are the
-  only source at this resolution. If that future has not traded recently, use the perpetual plus
-  the latest snapshot basis.
-- **IV:** held at the latest option snapshot at or before the trade time t (no lookahead).
-- **Fair value at t+N:** Black-76 with that forward and that IV.
+**Forward at t+N.** The option's own dated future (matching `underlying_index`) sets the basis
+level; the perpetual, which trades almost continuously, supplies the move over the horizon:
 
-**Assumption and limitation:** IV is constant over the markout horizon, so markouts capture
-toxicity from forward moves but not from vol moves.
+    F_T(t+N) = F_T(t) * perp(t+N) / perp(t)
+
+- `F_T(t)`: last price of the dated future from `futures_bars_1s` at or before t.
+- `perp(t)`, `perp(t+N)`: last perpetual price at or before t and t+N.
+
+**Assumption (explicit): the basis F_T / perp is constant over the horizon N.** Over seconds to a
+minute this is a small error; it would not hold over hours or around funding events.
+
+**Implementation detail:** dated futures trade in only part of all seconds, so `F_T(t)` can be
+stale. The basis must be measured with both prices at the same moment: take t0 = the time of the
+dated future's last trade at or before t (`last_trade_ts_ms`), and use
+`F_T(t0) * perp(t+N) / perp(t0)`. Mixing a stale F_T with a fresh perp would corrupt the basis.
+
+**IV:** held at the latest option snapshot at or before t (no lookahead).
+**Fair value at t+N:** Black-76 with that forward and that IV.
+
+**Limitation:** with IV held constant, markouts capture toxicity from forward moves but not from
+vol moves.
+
+**Data dependency:** this needs perpetual prices. The live collector stores raw perpetual trades
+going forward. A historical perpetual backfill is not decided yet.
 
 ## Possible later upgrade (not built)
 Deribit's WebSocket mark price channel (`markprice.options.<index_name>`) streams option mark
