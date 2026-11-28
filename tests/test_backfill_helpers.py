@@ -16,16 +16,11 @@ def test_day_start_ms_is_utc_midnight() -> None:
     assert b.day_start_ms(dt.date(2026, 11, 28)) - b.day_start_ms(dt.date(2026, 11, 27)) == b.DAY_MS
 
 
-def test_dedupe_keeps_first_occurrence_in_order() -> None:
-    trades = [tr("a", 1, 1), tr("b", 2, 2), tr("a", 1, 1), tr("c", 3, 3)]
-    assert [t["trade_id"] for t in b.dedupe(trades)] == ["a", "b", "c"]
-
-
 def test_seq_gaps_counts_missing_sequence_numbers() -> None:
-    assert b.seq_gaps([tr("a", 1, 5), tr("b", 2, 6), tr("c", 3, 7)]) == 0
-    assert b.seq_gaps([tr("a", 1, 5), tr("b", 2, 9)]) == 3       # 6, 7, 8 missing
-    assert b.seq_gaps([tr("a", 1, 5), tr("a2", 1, 5)]) == 0      # repeated seq is not a gap
-    assert b.seq_gaps([]) == 0
+    assert b.seq_gaps_of([5, 6, 7]) == 0
+    assert b.seq_gaps_of([5, 9]) == 3       # 6, 7, 8 missing
+    assert b.seq_gaps_of([5, 5]) == 0       # repeated seq is not a gap
+    assert b.seq_gaps_of([]) == 0
 
 
 def test_bars_1s_aggregates_per_second() -> None:
@@ -55,12 +50,6 @@ def test_bars_1s_excludes_block_and_combo_trades() -> None:
     ]
     (bar,) = b.bars_1s(trades)
     assert bar == (1_000, 100.0, 1_000, 10.0, 1)
-
-
-def test_bars_1s_without_dedupe_would_double_count() -> None:
-    # Guards the reason dedupe runs before bars_1s: inclusive page restarts repeat trades.
-    trades = [tr("1", 1_000, 1, amount=10.0), tr("1", 1_000, 1, amount=10.0)]
-    assert b.bars_1s(b.dedupe(trades))[0][3] == 10.0
 
 
 def test_bar_accumulator_split_pages_equal_single_pass() -> None:
@@ -106,6 +95,55 @@ def test_stream_trades_flags_truncation_at_page_cap() -> None:
                               {"trades": [tr("b", 20, 2)], "has_more": True}])
     n, truncated = b.stream_trades(client, None, "m", 0, 100, 2, lambda page: None)
     assert (n, truncated) == (2, True)
+
+
+def test_stream_trades_continues_past_collector_page_cap() -> None:
+    # 2026-02-05 BTC: one dated future needed >100 pages; the backfill cap must not be 100.
+    pages = [{"trades": [tr(str(k), 10 * k + 10, k + 1)], "has_more": k < 149} for k in range(150)]
+    n, truncated = b.stream_trades(PagedFakeClient(pages), None, "m", 0, 10_000,
+                                   b.MAX_PAGES_PER_DAY, lambda page: None)
+    assert (n, truncated) == (150, False)
+
+
+class RetryConn:
+    def __init__(self) -> None:
+        self.commits = self.rollbacks = 0
+    def commit(self) -> None: self.commits += 1
+    def rollback(self) -> None: self.rollbacks += 1
+
+
+def test_retry_on_deadlock_reruns_then_succeeds(monkeypatch) -> None:
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    conn, calls = RetryConn(), []
+
+    def fn():
+        calls.append(1)
+        if len(calls) < 3:
+            raise b.psycopg.errors.DeadlockDetected("deadlock detected")
+        return "done"
+
+    assert b.retry_on_deadlock(conn, fn, "test", attempts=3) == "done"
+    assert (len(calls), conn.rollbacks, conn.commits) == (3, 2, 1)
+
+
+def test_retry_on_deadlock_gives_up_and_ignores_other_errors(monkeypatch) -> None:
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    conn = RetryConn()
+
+    def deadlock():
+        raise b.psycopg.errors.DeadlockDetected("deadlock detected")
+
+    with pytest.raises(b.psycopg.errors.DeadlockDetected):
+        b.retry_on_deadlock(conn, deadlock, "test", attempts=2)
+    assert conn.rollbacks == 2
+
+    calls = []
+    def other():
+        calls.append(1)
+        raise ValueError("not a deadlock")
+    with pytest.raises(ValueError):
+        b.retry_on_deadlock(conn, other, "test", attempts=3)
+    assert len(calls) == 1  # no retry
 
 
 def test_default_jobs_exclude_perpetuals() -> None:
@@ -179,3 +217,25 @@ def test_client_gives_up_after_max_retries(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="HTTP 503"):
         client.get("x", stats)
     assert stats.n_requests == 4 and sleeps == [1, 2, 4]
+
+
+def test_instrument_upsert_does_not_set_key_columns() -> None:
+    # Setting a UNIQUE column in ON CONFLICT DO UPDATE takes FOR UPDATE, which blocks the
+    # FOR KEY SHARE taken by FK checks on trades inserts (the 2026-11-28 deadlock).
+    from src.collect import collector as c
+
+    captured: list[str] = []
+
+    class Cur:
+        rowcount = 0
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def executemany(self, sql, rows): captured.append(sql)
+
+    class Conn:
+        def cursor(self): return Cur()
+
+    c.upsert_instruments(Conn(), [])
+    set_clause = captured[0].split("DO UPDATE SET", 1)[1]
+    assert "instrument_name =" not in set_clause and "instrument_id =" not in set_clause
+    assert "first_seen_ts_ms =" not in set_clause and "last_seen_ts_ms = EXCLUDED" in set_clause

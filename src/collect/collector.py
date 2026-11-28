@@ -127,9 +127,16 @@ def upsert_instruments(conn: psycopg.Connection, rows: list[tuple]) -> int:
 
     first_seen_ts_ms is never overwritten. Rows are never deleted.
     Written in instrument_id order so concurrent upserts lock rows in the same order (no deadlock).
+
+    instrument_name is not in the SET list. It is UNIQUE, and an ON CONFLICT DO UPDATE whose SET
+    names a unique column takes FOR UPDATE on the row, which blocks the FOR KEY SHARE lock every
+    FK check on trades/quotes takes. That caused a deadlock with the backfill (2026-11-28).
+    Without key columns in SET the lock is FOR NO KEY UPDATE, compatible with KEY SHARE.
+    Assumption: Deribit never renames an instrument_id (names encode expiry and strike).
     """
     rows = sorted(rows, key=lambda r: r[0])
-    update_cols = [c for c in INSTRUMENT_COLS if c not in ("instrument_id", "first_seen_ts_ms")]
+    update_cols = [c for c in INSTRUMENT_COLS
+                   if c not in ("instrument_id", "instrument_name", "first_seen_ts_ms")]
     sql = (
         f"INSERT INTO instruments ({', '.join(INSTRUMENT_COLS)}) "
         f"VALUES ({', '.join(['%s'] * len(INSTRUMENT_COLS))}) "

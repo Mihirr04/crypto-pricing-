@@ -42,6 +42,21 @@ going forward. A historical perpetual backfill is not decided yet.
 - **`collector_runs.n_rows` on redone days.** When a backfill day is redone, `n_rows` counts only
   rows that were new in that attempt (trades already present are skipped by the primary key),
   not the day's total. For day totals, count rows in `trades` or `futures_bars_1s` directly.
+- **`scheduled_ts_ms` is UTC midnight.** Convert with `to_timestamp(ms / 1000.0) AT TIME ZONE 'UTC'`.
+  A plain `to_timestamp(...)::date` uses the session time zone (EST here) and shows the previous day.
+- **Page cap.** The first full run used the live collector's 100-page cap; BTC 2026-02-05 dated
+  futures (270k trades) hit it and was marked partial. The backfill now streams with a 5000-page
+  cap per stream and day.
+
+## Concurrency (live collector + backfill)
+The first full run hit one deadlock (BTC options, 2026-11-14 UTC). Cause: the instruments upsert
+had `instrument_name` (UNIQUE) in its `ON CONFLICT DO UPDATE SET` list, so Postgres locked each
+row `FOR UPDATE`. That conflicts with the `FOR KEY SHARE` lock every FK check takes when trades are
+inserted. The backfill's day transaction held KEY SHARE on many instruments while inserting trades
+in trade order, so lock ordering could not prevent a cycle. Fix: unique and key columns are never
+in the SET list, so the upsert takes `FOR NO KEY UPDATE`, which is compatible with KEY SHARE
+(verified on a scratch table). Remaining rare cycles (two instrument writers touching the same
+rows) are handled by redoing the day up to 3 times on `DeadlockDetected`.
 
 ## Possible later upgrade (not built)
 Deribit's WebSocket mark price channel (`markprice.options.<index_name>`) streams option mark

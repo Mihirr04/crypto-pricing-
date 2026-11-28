@@ -22,18 +22,22 @@ Guarantees and assumptions:
   (https://docs.deribit.com/articles/rate-limits.md). No separate limit is published for
   history.deribit.com, so the margin is deliberate.
 - Days are processed newest first, so recent data is usable before the backfill finishes.
+- Every job streams its trades page by page (memory is one page plus the day's bars), with a
+  cap of MAX_PAGES_PER_DAY pages per stream. Hitting the cap marks the day 'partial'.
+- A day aborted by a Postgres deadlock is rolled back and redone up to DEADLOCK_ATTEMPTS times.
 """
 import argparse
 import datetime as dt
 import logging
 import sys
+import time
 from array import array
 from typing import Any, Callable, Iterable
 
 import psycopg
 
 from src.collect.collector import (
-    MAX_TRADE_PAGES, TRADE_COLS, TRADE_PAGE_SIZE, JobResult, code_version, fetch_paged, finish_run, insert_many,
+    TRADE_COLS, TRADE_PAGE_SIZE, JobResult, code_version, finish_run, insert_many,
     instrument_row, resolve_ids, setup_logging, trade_row, upsert_instruments,
 )
 from src.collect.deribit_client import BASE_URL, HISTORY_URL, DeribitClient, RequestStats, now_ms
@@ -45,7 +49,11 @@ CURRENCIES = ("BTC", "ETH")
 JOB_OPTIONS = "backfill_option_trades"
 JOB_FUTURES = "backfill_futures_bars"
 JOB_PERP = "backfill_perp_bars"
-PERP_MAX_PAGES = 5000  # 5M trades/day; BTC-PERPETUAL measured ~770 pages on 2026-11-27
+# Page cap per request stream and day (per instrument for bars, per currency for options).
+# 5000 pages = 5M trades. Measured maxima: BTC-PERPETUAL ~770 pages (2026-11-27), one BTC dated
+# future >100 pages (2026-02-05, which truncated under the collector's 100-page cap).
+MAX_PAGES_PER_DAY = 5000
+DEADLOCK_ATTEMPTS = 3  # a day that deadlocks is rolled back and redone, then marked failed
 BAR_COLS = ("instrument_id", "bar_start_ms", "last_price", "last_trade_ts_ms", "volume_usd",
             "n_trades", "run_id")
 
@@ -59,17 +67,6 @@ def day_start_ms(d: dt.date) -> int:
     return int(dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc).timestamp() * 1000)
 
 
-def dedupe(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop repeated trade_ids (from inclusive page restarts), keeping first occurrence."""
-    seen: set[str] = set()
-    out = []
-    for t in trades:
-        if t["trade_id"] not in seen:
-            seen.add(t["trade_id"])
-            out.append(t)
-    return out
-
-
 def seq_gaps_of(seqs: Iterable[int]) -> int:
     """Number of sequence values missing between the smallest and largest of ONE instrument.
 
@@ -79,10 +76,6 @@ def seq_gaps_of(seqs: Iterable[int]) -> int:
     s = sorted(set(seqs))
     return sum(b - a - 1 for a, b in zip(s, s[1:]))
 
-
-def seq_gaps(trades: list[dict[str, Any]]) -> int:
-    """seq_gaps_of applied to the trade_seq values of ONE instrument's trades."""
-    return seq_gaps_of(t["trade_seq"] for t in trades)
 
 
 class BarAccumulator:
@@ -176,17 +169,25 @@ def load_instruments(conn: psycopg.Connection, hist: DeribitClient, live: Deribi
 
 def job_option_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
                       day_ms: int, run_id: int, stats: RequestStats) -> JobResult:
+    """Every option trade of the day, streamed and inserted page by page (same transaction)."""
     end = day_ms + DAY_MS - 1  # endpoint bounds are inclusive
-    trades, truncated = fetch_paged(client, stats, "get_last_trades_by_currency_and_time",
-                                    day_ms, end, currency=currency, kind="option")
-    trades = dedupe(trades)
-    ids = resolve_ids(conn, client, stats, [t["instrument_name"] for t in trades])
-    rows = [trade_row(t, ids[t["instrument_name"]], run_id) for t in trades if t["instrument_name"] in ids]
-    skipped = len(trades) - len(rows)
-    n = insert_many(conn, "trades", TRADE_COLS, rows)
-    return JobResult(n_rows=n, partial=truncated or skipped > 0, trades_from_ts_ms=day_ms,
+    ids: dict[str, int] = {}
+    n_new = skipped = 0
+
+    def on_page(trades: list[dict[str, Any]]) -> None:
+        nonlocal n_new, skipped
+        names = {t["instrument_name"] for t in trades}
+        if not names <= ids.keys():
+            ids.update(resolve_ids(conn, client, stats, sorted(names)))
+        rows = [trade_row(t, ids[t["instrument_name"]], run_id) for t in trades if t["instrument_name"] in ids]
+        skipped += len(trades) - len(rows)
+        n_new += insert_many(conn, "trades", TRADE_COLS, rows)
+
+    n_trades, truncated = stream_trades(client, stats, "get_last_trades_by_currency_and_time", day_ms, end,
+                                        MAX_PAGES_PER_DAY, on_page, currency=currency, kind="option")
+    return JobResult(n_rows=n_new, partial=truncated or skipped > 0, trades_from_ts_ms=day_ms,
                      trades_to_ts_ms=end, trades_truncated=truncated,
-                     note=f"{len(trades)} unique trades, {n} new, {skipped} skipped")
+                     note=f"{n_trades} unique trades, {n_new} new, {skipped} skipped")
 
 
 def job_futures_bars(conn: psycopg.Connection, client: DeribitClient, currency: str,
@@ -202,13 +203,18 @@ def job_futures_bars(conn: psycopg.Connection, client: DeribitClient, currency: 
     n_trades = gaps = 0
     truncated = False
     for iid, name in instruments:
-        trades, trunc = fetch_paged(client, stats, "get_last_trades_by_instrument_and_time",
-                                    day_ms, end, instrument_name=name)
-        trades = dedupe(trades)
+        acc, seqs = BarAccumulator(), array("q")
+
+        def on_page(trades: list[dict[str, Any]]) -> None:  # called within this iteration only
+            acc.add(trades)
+            seqs.extend(t["trade_seq"] for t in trades)
+
+        n, trunc = stream_trades(client, stats, "get_last_trades_by_instrument_and_time",
+                                 day_ms, end, MAX_PAGES_PER_DAY, on_page, instrument_name=name)
         truncated = truncated or trunc
-        n_trades += len(trades)
-        gaps += seq_gaps(trades)
-        rows += [(iid, *bar, run_id) for bar in bars_1s(trades)]
+        n_trades += n
+        gaps += seq_gaps_of(seqs)
+        rows += [(iid, *bar, run_id) for bar in acc.rows()]
     # Rebuild the whole day: delete then insert, in this job's transaction.
     conn.execute(
         "DELETE FROM futures_bars_1s WHERE instrument_id = ANY(%s) AND bar_start_ms BETWEEN %s AND %s",
@@ -241,7 +247,7 @@ def job_perp_bars(conn: psycopg.Connection, client: DeribitClient, currency: str
         seqs.extend(t["trade_seq"] for t in trades)
 
     n_trades, truncated = stream_trades(client, stats, "get_last_trades_by_instrument_and_time",
-                                        day_ms, end, PERP_MAX_PAGES, on_page, instrument_name=name)
+                                        day_ms, end, MAX_PAGES_PER_DAY, on_page, instrument_name=name)
     gaps = seq_gaps_of(seqs)
     rows = [(iid, *bar, run_id) for bar in acc.rows()]
     conn.execute(
@@ -259,6 +265,25 @@ DEFAULT_JOBS = [JOB_OPTIONS, JOB_FUTURES]  # perpetual bars only when asked for 
 
 
 # ---------------------------------------------------------------- run bookkeeping
+
+def retry_on_deadlock(conn: psycopg.Connection, fn: Callable[[], Any], what: str,
+                      attempts: int = DEADLOCK_ATTEMPTS) -> Any:
+    """Run fn() and commit. On DeadlockDetected, roll back and rerun, up to `attempts` times.
+
+    Postgres aborts one transaction of a deadlock; the other proceeds, so a rerun succeeds once
+    that one commits. Safe because every job is idempotent within its own transaction.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            result = fn()
+            conn.commit()
+            return result
+        except psycopg.errors.DeadlockDetected:
+            conn.rollback()
+            if attempt == attempts:
+                raise
+            log.warning("%s: deadlock detected, retrying (attempt %d of %d)", what, attempt + 1, attempts)
+            time.sleep(attempt)
 
 def claim_day(conn: psycopg.Connection, job: str, currency: str, day_ms: int,
               version: str | None) -> int | None:
@@ -299,8 +324,8 @@ def run_day(conn: psycopg.Connection, client: DeribitClient, job: str, currency:
         return
     stats = RequestStats()
     try:
-        res = JOBS[job](conn, client, currency, day_ms, run_id, stats)
-        conn.commit()
+        res = retry_on_deadlock(conn, lambda: JOBS[job](conn, client, currency, day_ms, run_id, stats),
+                                f"{day} {currency} {job}")
         status, error = ("partial" if res.partial else "ok"), None
     except KeyboardInterrupt:
         conn.rollback()  # row stays 'running'; the next start redoes this day
@@ -337,12 +362,13 @@ def main(argv: list[str] | None = None) -> int:
     version = code_version()
     days = [args.end - dt.timedelta(days=k) for k in range((args.end - args.start).days + 1)]
     log.info("backfill %s to %s (%d days), currencies=%s, jobs=%s, max_pages=%d",
-             args.start, args.end, len(days), args.currencies, args.jobs, MAX_TRADE_PAGES)
+             args.start, args.end, len(days), args.currencies, args.jobs, MAX_PAGES_PER_DAY)
     try:
         with connect() as conn:
             for cur in args.currencies:
-                n = load_instruments(conn, hist, live, cur, day_start_ms(args.start),
-                                     day_start_ms(args.end) + DAY_MS - 1)
+                n = retry_on_deadlock(conn, lambda: load_instruments(
+                    conn, hist, live, cur, day_start_ms(args.start), day_start_ms(args.end) + DAY_MS - 1),
+                    f"{cur} instruments")
                 log.info("%s instruments upserted: %d", cur, n)
             for day in days:
                 for cur in args.currencies:
