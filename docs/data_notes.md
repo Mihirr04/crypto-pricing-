@@ -1,7 +1,33 @@
 # Data notes
 
+## Decisions after the 12-month audit (2026-11-29)
+Evidence for each is in `docs/data_audit.md`.
+
+1. **Phase 2 target is market IV from `trades.iv_pct`** (the implied vol of the traded price),
+   not mark IV. Mark IV is Deribit's model output and must never be the training target.
+   Trade prices are noisy (a trade at the bid vs at the ask), so taker `direction` is a feature.
+   - Caveat: `trades.iv_pct` is Deribit's own inversion of the traded price. The forward, rate and
+     time convention it used are not in the trade record, so the target inherits Deribit's
+     assumptions. Recomputing IV from the trade price with our Black-76 and a stated forward would
+     remove that dependency, with Deribit's value kept as a cross-check. Not decided.
+2. **Phase 4 depends on live quotes collected from 2026-11-28 onward.** The history API has no
+   quotes or order book, so the scheduled collector must keep running. Any gap in
+   `collector_runs` (job 'quotes') is a permanent hole in the Phase 4 data.
+3. **Markout horizons: 10 s, 60 s, 5 min.** 1 s is dropped: the perpetual trades in only 28% (BTC)
+   and 19% (ETH) of seconds, with p99 staleness of 31 to 49 s. Markout windows are dropped if they
+   span a detected halt (`no_trade_windows` in `src/clean/audit.py`, silent share >= 0.8). They are
+   also filtered by basis staleness `t - t0` and by perpetual bar coverage around the window.
+   Cutoffs are to be set in Phase 3 and reported with a sensitivity table.
+4. **Non-stationarity:** perpetual activity rose about 19x from August to November 2026. So:
+   expanding-window walk-forward splits, results reported per period (not only pooled), and size
+   or activity features normalised by their trailing median (computed from data at or before t).
+5. **Excluded from markouts and training:** block trades (`block_trade_id` set), combo legs
+   (`combo_id` set), liquidations (`liquidation` set) and option trades after expiry
+   (`exchange_ts_ms > expiration_ts_ms`). They stay in the raw tables; exclusion happens in
+   cleaning.
+
 ## Phase 3 markouts (planned, not built)
-Markouts need an option's fair value at t+N after each trade (e.g. N = 1 s, 10 s, 60 s).
+Markouts need an option's fair value at t+N after each trade (N = 10 s, 60 s, 5 min; see Decisions).
 Option quotes are only 5-minute snapshots, so fair value at t+N is rebuilt from futures data.
 
 **Forward at t+N.** The option's own dated future (matching `underlying_index`) sets the basis
@@ -26,13 +52,16 @@ reliable. Storing `t - t0` lets stale-basis markouts be filtered or down-weighte
 report how sensitive results are to the staleness cutoff.
 
 **IV:** held at the latest option snapshot at or before t (no lookahead).
+**Open question:** snapshots exist only from 2026-11-28, so the 12-month history has no snapshot
+IV. Candidates: the trade's own IV (it then cancels from the markout except via the forward move),
+or IV interpolated from earlier trades of the same expiry. To be decided before Phase 3.
 **Fair value at t+N:** Black-76 with that forward and that IV.
 
 **Limitation:** with IV held constant, markouts capture toxicity from forward moves but not from
 vol moves.
 
-**Data dependency:** this needs perpetual prices. The live collector stores raw perpetual trades
-going forward. A historical perpetual backfill is not decided yet.
+**Data dependency:** this needs perpetual prices: 12 months of 1s bars are backfilled
+(`backfill_perp_bars`), and the live collector stores raw perpetual trades going forward.
 
 ## Backfill data quality caveats
 - **Gap-check blind spot.** The `trade_seq` check counts missing sequence numbers between an
