@@ -239,3 +239,66 @@ def test_instrument_upsert_does_not_set_key_columns() -> None:
     set_clause = captured[0].split("DO UPDATE SET", 1)[1]
     assert "instrument_name =" not in set_clause and "instrument_id =" not in set_clause
     assert "first_seen_ts_ms =" not in set_clause and "last_seen_ts_ms = EXCLUDED" in set_clause
+
+
+BAD_PARAMS = {"error": {"code": -32602, "message": "Invalid params",
+                        "data": {"reason": "wrong format", "param": "instrument_name"}}}
+
+
+def make_seen_client(monkeypatch, responses, retry_seen_400=True):
+    client, sleeps = make_client(monkeypatch, responses)
+    client.retry_seen_400 = retry_seen_400
+    return client, sleeps
+
+
+def test_client_retries_400_for_shape_that_succeeded_before(monkeypatch) -> None:
+    # 2026-11-28 outage: spurious 400s for BTC-PERPETUAL after many successful pages.
+    client, sleeps = make_seen_client(monkeypatch, [
+        FakeResponse(200, {"result": {"page": 1}}),
+        FakeResponse(400, BAD_PARAMS), FakeResponse(400, BAD_PARAMS),
+        FakeResponse(200, {"result": {"page": 2}}),
+    ])
+    stats = dc.RequestStats()
+    client.get("trades", stats, instrument_name="BTC-PERPETUAL", start_timestamp=0, end_timestamp=9)
+    result, _ = client.get("trades", stats, instrument_name="BTC-PERPETUAL", start_timestamp=5, end_timestamp=9)
+    assert result == {"page": 2}
+    assert sleeps == list(dc.SEEN_SHAPE_400_BACKOFF_S[:2])
+    assert (stats.n_requests, stats.n_errors) == (4, 2)
+
+
+def test_client_400_on_unseen_shape_fails_fast_with_params(monkeypatch) -> None:
+    client, sleeps = make_seen_client(monkeypatch, [
+        FakeResponse(200, {"result": {}}),   # BTC-PERPETUAL succeeded ...
+        FakeResponse(400, BAD_PARAMS),       # ... but a different instrument_name never has
+    ])
+    stats = dc.RequestStats()
+    client.get("trades", stats, instrument_name="BTC-PERPETUAL", start_timestamp=0)
+    with pytest.raises(RuntimeError) as exc:
+        client.get("trades", stats, instrument_name="BTC-PERPTUAL", start_timestamp=0)
+    assert sleeps == []
+    assert "trades(instrument_name=BTC-PERPTUAL, start_timestamp=0)" in str(exc.value)
+
+
+def test_client_400_retry_is_bounded_and_off_by_default(monkeypatch) -> None:
+    n = len(dc.SEEN_SHAPE_400_BACKOFF_S)
+    client, sleeps = make_seen_client(monkeypatch, [FakeResponse(200, {"result": {}})]
+                                      + [FakeResponse(400, BAD_PARAMS)] * (n + 1))
+    stats = dc.RequestStats()
+    client.get("trades", stats, currency="BTC")
+    with pytest.raises(RuntimeError, match="Invalid params"):
+        client.get("trades", stats, currency="BTC")
+    assert sleeps == list(dc.SEEN_SHAPE_400_BACKOFF_S)
+
+    client, sleeps = make_seen_client(monkeypatch, [FakeResponse(200, {"result": {}}),
+                                                    FakeResponse(400, BAD_PARAMS)], retry_seen_400=False)
+    client.get("trades", stats, currency="BTC")
+    with pytest.raises(RuntimeError):
+        client.get("trades", stats, currency="BTC")
+    assert sleeps == []
+
+
+def test_request_shape_ignores_only_paging_params() -> None:
+    a = dc.request_shape("m", {"instrument_name": "X", "start_timestamp": 1, "end_timestamp": 2, "count": 1000})
+    b_ = dc.request_shape("m", {"instrument_name": "X", "start_timestamp": 7, "end_timestamp": 8, "count": 1000})
+    c_ = dc.request_shape("m", {"instrument_name": "Y", "start_timestamp": 1, "end_timestamp": 2, "count": 1000})
+    assert a == b_ and a != c_

@@ -357,7 +357,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     setup_logging("backfill")
-    hist = DeribitClient(base_url=HISTORY_URL, timeout_s=60.0, max_retries=5, min_interval_s=MIN_INTERVAL_S)
+    hist = DeribitClient(base_url=HISTORY_URL, timeout_s=60.0, max_retries=5, min_interval_s=MIN_INTERVAL_S,
+                         retry_seen_400=True)
     live = DeribitClient(base_url=BASE_URL, min_interval_s=MIN_INTERVAL_S)
     version = code_version()
     days = [args.end - dt.timedelta(days=k) for k in range((args.end - args.start).days + 1)]

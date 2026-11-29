@@ -48,6 +48,24 @@ going forward. A historical perpetual backfill is not decided yet.
   futures (270k trades) hit it and was marked partial. The backfill now streams with a 5000-page
   cap per stream and day.
 
+## History API outage (perpetual backfill, 2026-11-28)
+During the first overnight perpetual run, 116 of 730 day-jobs failed with HTTP 400
+`-32602 Invalid params (reason: wrong format, param: instrument_name)` for `BTC-PERPETUAL` and
+`ETH-PERPETUAL`, the same requests that had succeeded on every earlier day. All failures started
+within about 30 seconds, each after 1 to 2 requests, so the failing days cascaded through the
+outage in half a minute. Rerunning 2026-02-15 succeeded with seq_gaps=0, so the errors were
+spurious, not bad requests.
+
+- **Recovery:** rerun the same backfill command. Days marked ok are skipped; failed days are
+  redone from scratch in one transaction (bars deleted and rebuilt), so no partial data survives.
+- **Prevention:** the history client now retries an HTTP 400 after 5, 15, 45 and 135 s (200 s total),
+  but only if the same request shape (method plus every param except the time window) already
+  succeeded earlier in the run. A request that has never succeeded, e.g. a misspelled
+  instrument_name, still fails on the first 400. Error messages now include the method and all
+  params, so a failed request can be reproduced exactly.
+- **Not handled:** an outage longer than about 3 minutes still fails days, one per ~3.5 minutes
+  instead of one per second; the rerun recovers them the same way.
+
 ## Concurrency (live collector + backfill)
 The first full run hit one deadlock (BTC options, 2026-11-14 UTC). Cause: the instruments upsert
 had `instrument_name` (UNIQUE) in its `ON CONFLICT DO UPDATE SET` list, so Postgres locked each
