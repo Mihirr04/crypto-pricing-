@@ -302,3 +302,31 @@ def test_request_shape_ignores_only_paging_params() -> None:
     b_ = dc.request_shape("m", {"instrument_name": "X", "start_timestamp": 7, "end_timestamp": 8, "count": 1000})
     c_ = dc.request_shape("m", {"instrument_name": "Y", "start_timestamp": 1, "end_timestamp": 2, "count": 1000})
     assert a == b_ and a != c_
+
+
+def test_circuit_breaker_counts_consecutive_failures_only() -> None:
+    cb = b.CircuitBreaker(limit=3)
+    assert [cb.record(s) for s in ["failed", "failed", "ok", "failed", "skipped", "failed"]] == [False] * 6
+    assert cb.record("failed") is True          # third in a row; the skip did not reset it
+    cb2 = b.CircuitBreaker(limit=3)
+    for s in ["failed", "failed", "partial"]:
+        cb2.record(s)
+    assert cb2.streak == 0
+
+
+def test_main_stops_after_three_consecutive_failed_day_jobs(monkeypatch) -> None:
+    import contextlib
+
+    class Conn:
+        def commit(self): pass
+        def rollback(self): pass
+
+    calls: list = []
+    monkeypatch.setattr(b, "setup_logging", lambda prefix: None)
+    monkeypatch.setattr(b, "connect", lambda: contextlib.nullcontext(Conn()))
+    monkeypatch.setattr(b, "load_instruments", lambda *a: 0)
+    monkeypatch.setattr(b, "run_day", lambda conn, client, job, cur, day, version:
+                        calls.append((day, cur, job)) or ("failed", "RuntimeError: HTTP 400"))
+    code = b.main(["--start", "2026-01-01", "--end", "2026-01-10", "--jobs", b.JOB_PERP])
+    assert code == b.EXIT_CIRCUIT_BREAKER
+    assert len(calls) == 3                       # 10 days x 2 currencies requested, stopped at 3

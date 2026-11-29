@@ -1,0 +1,1438 @@
+{
+ "window": [
+  "2025-11-28",
+  "2026-11-27"
+ ],
+ "thresholds": {
+  "option_seq_gap_rate_max": 0.001,
+  "perp_return_outlier_abs": 0.02,
+  "perp_return_outliers_max": 10,
+  "perp_staleness_p99_max_s": 10,
+  "basis_abs_max": 0.1,
+  "basis_outlier_share_max": 0.0001,
+  "iv_null_rate_max": 0.01
+ },
+ "runs": [
+  {
+   "job": "backfill_futures_bars",
+   "currency": "BTC",
+   "status": "ok",
+   "days": 365,
+   "truncated": 0
+  },
+  {
+   "job": "backfill_futures_bars",
+   "currency": "ETH",
+   "status": "ok",
+   "days": 365,
+   "truncated": 0
+  },
+  {
+   "job": "backfill_option_trades",
+   "currency": "BTC",
+   "status": "ok",
+   "days": 365,
+   "truncated": 0
+  },
+  {
+   "job": "backfill_option_trades",
+   "currency": "ETH",
+   "status": "ok",
+   "days": 365,
+   "truncated": 0
+  },
+  {
+   "job": "backfill_perp_bars",
+   "currency": "BTC",
+   "status": "ok",
+   "days": 365,
+   "truncated": 0
+  },
+  {
+   "job": "backfill_perp_bars",
+   "currency": "ETH",
+   "status": "ok",
+   "days": 365,
+   "truncated": 0
+  }
+ ],
+ "daily_summary": {
+  "options": {
+   "BTC": {
+    "days_with_data": 365,
+    "min": 2016,
+    "median": 9289,
+    "max": 62417,
+    "total": 3741761
+   },
+   "ETH": {
+    "days_with_data": 365,
+    "min": 1002,
+    "median": 4228,
+    "max": 17658,
+    "total": 1737796
+   }
+  },
+  "dated_futures": {
+   "BTC": {
+    "days_with_data": 365,
+    "min": 3687,
+    "median": 25499,
+    "max": 270444,
+    "total": 11674875
+   },
+   "ETH": {
+    "days_with_data": 365,
+    "min": 1485,
+    "median": 21900,
+    "max": 132940,
+    "total": 9373192
+   }
+  },
+  "perpetual": {
+   "BTC": {
+    "days_with_data": 365,
+    "min": 15584,
+    "median": 108284,
+    "max": 1030846,
+    "total": 60120690
+   },
+   "ETH": {
+    "days_with_data": 365,
+    "min": 7878,
+    "median": 66466,
+    "max": 389081,
+    "total": 28543759
+   }
+  },
+  "perp_volume_usd": {
+   "BTC": {
+    "days_with_data": 365,
+    "min": 44759180.0,
+    "median": 431584120.0,
+    "max": 3088884400.0,
+    "total": 232583638640.0
+   },
+   "ETH": {
+    "days_with_data": 365,
+    "min": 6761899.0,
+    "median": 113004387.0,
+    "max": 556927974.0,
+    "total": 49445986690.0
+   }
+  }
+ },
+ "options": {
+  "BTC": {
+   "trades": 3741761,
+   "seq_missing": 0,
+   "seq_gap_rate": "0",
+   "duplicate_seq": 0,
+   "after_expiry": 6,
+   "before_creation": 0,
+   "block_share": 0.018649507544709565,
+   "combo_share": 0.020153879416670385,
+   "liquidation_share": 0.0023919218784951794,
+   "iv_null_rate": 0.0,
+   "buy_share_count": 0.5143853388818794,
+   "buy_share_amount": 0.5108377674661614,
+   "nonpositive_price_or_amount": 0
+  },
+  "ETH": {
+   "trades": 1737796,
+   "seq_missing": 0,
+   "seq_gap_rate": "0",
+   "duplicate_seq": 0,
+   "after_expiry": 0,
+   "before_creation": 0,
+   "block_share": 0.011812663856977459,
+   "combo_share": 0.01464786430628221,
+   "liquidation_share": 0.005549558175988436,
+   "iv_null_rate": 0.0,
+   "buy_share_count": 0.5152210040764278,
+   "buy_share_amount": 0.5132693401015431,
+   "nonpositive_price_or_amount": 0
+  }
+ },
+ "options_seq_gap_detail": [
+  {
+   "currency": "BTC",
+   "instruments_with_gaps": 0,
+   "max_jump": 1,
+   "jumps_gt_1": 0
+  },
+  {
+   "currency": "ETH",
+   "instruments_with_gaps": 0,
+   "max_jump": 1,
+   "jumps_gt_1": 0
+  }
+ ],
+ "perp": {
+  "BTC": {
+   "bars": 8952289,
+   "second_coverage": 0.28387522196854387,
+   "nonpositive_price_all_bars": 0,
+   "return_outliers": 1,
+   "max_abs_log_return": 0.021481169410812434,
+   "staleness_s": {
+    "p50": 2.0,
+    "p90": 7.0,
+    "p99": 31.0,
+    "p999": 80.0,
+    "max": "7750.0000000000000000"
+   }
+  },
+  "ETH": {
+   "bars": 5854251,
+   "second_coverage": 0.1856370814307458,
+   "nonpositive_price_all_bars": 0,
+   "return_outliers": 1,
+   "max_abs_log_return": 0.04609066638160487,
+   "staleness_s": {
+    "p50": 2.0,
+    "p90": 12.0,
+    "p99": 49.0,
+    "p999": 118.0,
+    "max": "8047.0000000000000000"
+   }
+  }
+ },
+ "perp_top_moves": [
+  {
+   "currency": "ETH",
+   "bar_start_utc": "2026-03-23T11:10:25+00:00",
+   "log_return": 0.04609066638160487,
+   "price": 2140.1,
+   "prev_price": 2043.7,
+   "gap_s": "2006.0000000000000000"
+  },
+  {
+   "currency": "BTC",
+   "bar_start_utc": "2026-03-23T11:10:24+00:00",
+   "log_return": 0.021481169410812434,
+   "price": 69899.0,
+   "prev_price": 68413.5,
+   "gap_s": "1980.0000000000000000"
+  },
+  {
+   "currency": "ETH",
+   "bar_start_utc": "2026-07-27T14:30:21+00:00",
+   "log_return": -0.01559704060778393,
+   "price": 1905.3,
+   "prev_price": 1935.25,
+   "gap_s": "1.00000000000000000000"
+  },
+  {
+   "currency": "ETH",
+   "bar_start_utc": "2026-10-13T01:51:44+00:00",
+   "log_return": 0.015091885184764571,
+   "price": 2496.9,
+   "prev_price": 2459.5,
+   "gap_s": "3.0000000000000000"
+  },
+  {
+   "currency": "ETH",
+   "bar_start_utc": "2026-02-07T16:13:21+00:00",
+   "log_return": -0.015076149623554285,
+   "price": 2047.35,
+   "prev_price": 2078.45,
+   "gap_s": "1.00000000000000000000"
+  },
+  {
+   "currency": "ETH",
+   "bar_start_utc": "2026-07-27T14:30:22+00:00",
+   "log_return": 0.014563048012106094,
+   "price": 1933.25,
+   "prev_price": 1905.3,
+   "gap_s": "1.00000000000000000000"
+  }
+ ],
+ "perp_coverage_by_month": [
+  {
+   "currency": "BTC",
+   "month": "2025-11",
+   "second_coverage": 0.17863425925925927
+  },
+  {
+   "currency": "BTC",
+   "month": "2025-12",
+   "second_coverage": 0.2591726403823178
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-01",
+   "second_coverage": 0.27303912783751494
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-02",
+   "second_coverage": 0.28970734126984127
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-03",
+   "second_coverage": 0.26006085722819594
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-04",
+   "second_coverage": 0.23776851851851852
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-05",
+   "second_coverage": 0.1993947879330944
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-06",
+   "second_coverage": 0.26095833333333335
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-07",
+   "second_coverage": 0.1869037485065711
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-08",
+   "second_coverage": 0.20364956690561528
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-09",
+   "second_coverage": 0.3052114197530864
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-10",
+   "second_coverage": 0.3989915621266428
+  },
+  {
+   "currency": "BTC",
+   "month": "2026-11",
+   "second_coverage": 0.5789266117969821
+  },
+  {
+   "currency": "ETH",
+   "month": "2025-11",
+   "second_coverage": 0.12475694444444445
+  },
+  {
+   "currency": "ETH",
+   "month": "2025-12",
+   "second_coverage": 0.17768705197132617
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-01",
+   "second_coverage": 0.16050067204301074
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-02",
+   "second_coverage": 0.2302087466931217
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-03",
+   "second_coverage": 0.17948775388291519
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-04",
+   "second_coverage": 0.12722762345679012
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-05",
+   "second_coverage": 0.09973715651135005
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-06",
+   "second_coverage": 0.15986304012345678
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-07",
+   "second_coverage": 0.10453629032258065
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-08",
+   "second_coverage": 0.13244063620071683
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-09",
+   "second_coverage": 0.2188125
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-10",
+   "second_coverage": 0.23261611409796892
+  },
+  {
+   "currency": "ETH",
+   "month": "2026-11",
+   "second_coverage": 0.4467832647462277
+  }
+ ],
+ "basis": [
+  {
+   "currency": "BTC",
+   "pairs": 3491955,
+   "median_basis": 0.002525555422280945,
+   "p01": -0.0005550710587425289,
+   "p99": 0.04628679127736419,
+   "outliers": 0,
+   "max_abs": 0.06441615654534738
+  },
+  {
+   "currency": "ETH",
+   "pairs": 2565133,
+   "median_basis": 0.0019756055660538063,
+   "p01": -0.0006048134549246375,
+   "p99": 0.03628141595040513,
+   "outliers": 0,
+   "max_abs": 0.05126953125
+  }
+ ],
+ "dated_staleness_s": [
+  {
+   "currency": "BTC",
+   "p50": 9.0,
+   "p90": 133.0,
+   "p99": 844.0,
+   "max": "122748.000000000000"
+  },
+  {
+   "currency": "ETH",
+   "p50": 12.0,
+   "p90": 130.0,
+   "p99": 1040.0,
+   "max": "236834.000000000000"
+  }
+ ],
+ "perp_no_trade_windows": [
+  {
+   "currency": "ETH",
+   "start_utc": "2025-12-16T09:00:01+00:00",
+   "weekday": "Tue",
+   "minutes": 26.483333333333334,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2025-12-16T09:00:01+00:00",
+   "weekday": "Tue",
+   "minutes": 26.516666666666666,
+   "other_market_events_inside": 3,
+   "silent_share": 0.9987429289754871,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-01-10T21:48:21+00:00",
+   "weekday": "Sat",
+   "minutes": 11.65,
+   "other_market_events_inside": 38,
+   "silent_share": 0.26609442060085836,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-01-13T08:59:14+00:00",
+   "weekday": "Tue",
+   "minutes": 21.2,
+   "other_market_events_inside": 25,
+   "silent_share": 0.9636619496855345,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-01-13T09:00:01+00:00",
+   "weekday": "Tue",
+   "minutes": 20.416666666666668,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-02-10T08:59:53+00:00",
+   "weekday": "Tue",
+   "minutes": 38.333333333333336,
+   "other_market_events_inside": 4,
+   "silent_share": 0.9965217391304347,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-02-10T08:59:59+00:00",
+   "weekday": "Tue",
+   "minutes": 38.21666666666667,
+   "other_market_events_inside": 1,
+   "silent_share": 0.9995638901003053,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-02-27T08:59:59+00:00",
+   "weekday": "Fri",
+   "minutes": 49.45,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9995992585102798,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-02-27T08:59:59+00:00",
+   "weekday": "Fri",
+   "minutes": 49.45,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9995992585102798,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-02-27T14:14:53+00:00",
+   "weekday": "Fri",
+   "minutes": 15.483333333333333,
+   "other_market_events_inside": 3,
+   "silent_share": 0.993772874058127,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-02-27T14:14:55+00:00",
+   "weekday": "Fri",
+   "minutes": 15.433333333333334,
+   "other_market_events_inside": 1,
+   "silent_share": 0.9969924406047517,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-03-23T10:37:00+00:00",
+   "weekday": "Mon",
+   "minutes": 33.416666666666664,
+   "other_market_events_inside": 36,
+   "silent_share": 0.9875311720698254,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-03-23T10:37:25+00:00",
+   "weekday": "Mon",
+   "minutes": 32.983333333333334,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-03-31T08:59:58+00:00",
+   "weekday": "Tue",
+   "minutes": 33.583333333333336,
+   "other_market_events_inside": 4,
+   "silent_share": 0.7223727047146402,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-03-31T09:00:00+00:00",
+   "weekday": "Tue",
+   "minutes": 33.55,
+   "other_market_events_inside": 2,
+   "silent_share": 0.7230904123199206,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-05-06T09:00:02+00:00",
+   "weekday": "Wed",
+   "minutes": 28.3,
+   "other_market_events_inside": 6,
+   "silent_share": 0.9994110718492344,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-05-06T09:00:02+00:00",
+   "weekday": "Wed",
+   "minutes": 28.283333333333335,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-05-19T09:00:01+00:00",
+   "weekday": "Tue",
+   "minutes": 43.81666666666667,
+   "other_market_events_inside": 1,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-05-19T09:00:02+00:00",
+   "weekday": "Tue",
+   "minutes": 43.8,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-06-12T07:14:15+00:00",
+   "weekday": "Fri",
+   "minutes": 29.0,
+   "other_market_events_inside": 10,
+   "silent_share": 0.9850574712643678,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-06-12T07:14:41+00:00",
+   "weekday": "Fri",
+   "minutes": 28.55,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-06-30T08:59:52+00:00",
+   "weekday": "Tue",
+   "minutes": 25.816666666666666,
+   "other_market_events_inside": 17,
+   "silent_share": 0.9948353776630084,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-06-30T08:59:53+00:00",
+   "weekday": "Tue",
+   "minutes": 25.7,
+   "other_market_events_inside": 5,
+   "silent_share": 0.9987029831387808,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-07-07T08:59:36+00:00",
+   "weekday": "Tue",
+   "minutes": 88.75,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9964319248826291,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-07-07T08:59:56+00:00",
+   "weekday": "Tue",
+   "minutes": 88.43333333333334,
+   "other_market_events_inside": 91,
+   "silent_share": 0.9998115341123257,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-07-15T08:12:22+00:00",
+   "weekday": "Wed",
+   "minutes": 30.566666666666666,
+   "other_market_events_inside": 448,
+   "silent_share": 0.021264994547437296,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-07-17T08:59:42+00:00",
+   "weekday": "Fri",
+   "minutes": 11.4,
+   "other_market_events_inside": 44,
+   "silent_share": 0.9705307017543859,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-07-17T08:59:45+00:00",
+   "weekday": "Fri",
+   "minutes": 11.3,
+   "other_market_events_inside": 4,
+   "silent_share": 0.9791194690265487,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-07-21T08:59:02+00:00",
+   "weekday": "Tue",
+   "minutes": 25.816666666666666,
+   "other_market_events_inside": 10,
+   "silent_share": 0.9640632666236282,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-07-21T08:59:31+00:00",
+   "weekday": "Tue",
+   "minutes": 25.416666666666668,
+   "other_market_events_inside": 29,
+   "silent_share": 0.9792354098360656,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-11T08:58:19+00:00",
+   "weekday": "Tue",
+   "minutes": 61.9,
+   "other_market_events_inside": 21,
+   "silent_share": 0.9736133548734518,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-11T08:59:57+00:00",
+   "weekday": "Tue",
+   "minutes": 60.25,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-15T04:52:45+00:00",
+   "weekday": "Sat",
+   "minutes": 11.9,
+   "other_market_events_inside": 82,
+   "silent_share": 0.31381932773109245,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-15T11:20:16+00:00",
+   "weekday": "Sat",
+   "minutes": 15.85,
+   "other_market_events_inside": 52,
+   "silent_share": 0.06309148264984227,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-15T17:43:40+00:00",
+   "weekday": "Sat",
+   "minutes": 10.483333333333333,
+   "other_market_events_inside": 163,
+   "silent_share": 0.15899046104928458,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-15T20:49:41+00:00",
+   "weekday": "Sat",
+   "minutes": 12.833333333333334,
+   "other_market_events_inside": 123,
+   "silent_share": 0.12178961038961039,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-15T22:32:49+00:00",
+   "weekday": "Sat",
+   "minutes": 12.2,
+   "other_market_events_inside": 12,
+   "silent_share": 0.38629781420765025,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-16T00:16:42+00:00",
+   "weekday": "Sun",
+   "minutes": 10.483333333333333,
+   "other_market_events_inside": 56,
+   "silent_share": 0.057233704292527825,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-16T03:13:51+00:00",
+   "weekday": "Sun",
+   "minutes": 11.833333333333334,
+   "other_market_events_inside": 176,
+   "silent_share": 0.252112676056338,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-16T04:36:29+00:00",
+   "weekday": "Sun",
+   "minutes": 14.733333333333333,
+   "other_market_events_inside": 19,
+   "silent_share": 0.2438076923076923,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-16T05:44:37+00:00",
+   "weekday": "Sun",
+   "minutes": 10.166666666666666,
+   "other_market_events_inside": 48,
+   "silent_share": 0.1383409836065574,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-16T06:02:20+00:00",
+   "weekday": "Sun",
+   "minutes": 11.216666666666667,
+   "other_market_events_inside": 12,
+   "silent_share": 0.3264026745913819,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-16T10:13:50+00:00",
+   "weekday": "Sun",
+   "minutes": 10.15,
+   "other_market_events_inside": 15,
+   "silent_share": 0.2857142857142857,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-16T10:32:59+00:00",
+   "weekday": "Sun",
+   "minutes": 13.95,
+   "other_market_events_inside": 31,
+   "silent_share": 0.2007168458781362,
+   "halt": false
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-16T15:03:00+00:00",
+   "weekday": "Sun",
+   "minutes": 10.583333333333334,
+   "other_market_events_inside": 192,
+   "silent_share": 0.10165354330708662,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-16T15:17:57+00:00",
+   "weekday": "Sun",
+   "minutes": 13.783333333333333,
+   "other_market_events_inside": 73,
+   "silent_share": 0.1021608222490931,
+   "halt": false
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-18T09:00:02+00:00",
+   "weekday": "Tue",
+   "minutes": 88.83333333333333,
+   "other_market_events_inside": 1,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-18T09:00:03+00:00",
+   "weekday": "Tue",
+   "minutes": 88.83333333333333,
+   "other_market_events_inside": 9,
+   "silent_share": 0.999812382739212,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-08-25T09:00:01+00:00",
+   "weekday": "Tue",
+   "minutes": 17.083333333333332,
+   "other_market_events_inside": 1,
+   "silent_share": 0.9990243902439024,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-08-25T09:00:01+00:00",
+   "weekday": "Tue",
+   "minutes": 17.066666666666666,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-09-05T08:59:36+00:00",
+   "weekday": "Sat",
+   "minutes": 45.15,
+   "other_market_events_inside": 6,
+   "silent_share": 0.9913994093761536,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-09-05T08:59:59+00:00",
+   "weekday": "Sat",
+   "minutes": 44.78333333333333,
+   "other_market_events_inside": 3,
+   "silent_share": 0.9995165612206922,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-09-15T09:00:02+00:00",
+   "weekday": "Tue",
+   "minutes": 41.083333333333336,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-09-15T09:00:02+00:00",
+   "weekday": "Tue",
+   "minutes": 41.18333333333333,
+   "other_market_events_inside": 18,
+   "silent_share": 0.9975718332658843,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-09-28T09:00:04+00:00",
+   "weekday": "Mon",
+   "minutes": 19.833333333333332,
+   "other_market_events_inside": 5,
+   "silent_share": 0.9974789915966387,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-09-28T09:00:08+00:00",
+   "weekday": "Mon",
+   "minutes": 19.783333333333335,
+   "other_market_events_inside": 1,
+   "silent_share": 0.9991575400168492,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-10-01T09:02:53+00:00",
+   "weekday": "Thu",
+   "minutes": 57.43333333333333,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9997098084735926,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-10-01T09:02:53+00:00",
+   "weekday": "Thu",
+   "minutes": 57.416666666666664,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-10-13T09:00:02+00:00",
+   "weekday": "Tue",
+   "minutes": 41.983333333333334,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-10-13T09:00:02+00:00",
+   "weekday": "Tue",
+   "minutes": 42.0,
+   "other_market_events_inside": 1,
+   "silent_share": 0.9996031746031746,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-10-21T14:06:23+00:00",
+   "weekday": "Wed",
+   "minutes": 24.1,
+   "other_market_events_inside": 3,
+   "silent_share": 0.9993084370677732,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-10-21T14:06:25+00:00",
+   "weekday": "Wed",
+   "minutes": 24.1,
+   "other_market_events_inside": 6,
+   "silent_share": 0.9986168741355463,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-11-05T15:25:47+00:00",
+   "weekday": "Thu",
+   "minutes": 12.85,
+   "other_market_events_inside": 4,
+   "silent_share": 0.9961089494163424,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-11-05T15:25:51+00:00",
+   "weekday": "Thu",
+   "minutes": 12.85,
+   "other_market_events_inside": 19,
+   "silent_share": 0.9948119325551232,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-11-10T09:00:03+00:00",
+   "weekday": "Tue",
+   "minutes": 44.583333333333336,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9996261682242991,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-11-10T09:00:05+00:00",
+   "weekday": "Tue",
+   "minutes": 44.56666666666667,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9996260284218399,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-11-16T10:30:20+00:00",
+   "weekday": "Mon",
+   "minutes": 10.15,
+   "other_market_events_inside": 63,
+   "silent_share": 0.8390804597701149,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-11-20T16:09:03+00:00",
+   "weekday": "Fri",
+   "minutes": 25.116666666666667,
+   "other_market_events_inside": 2,
+   "silent_share": 0.9993364299933643,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-11-20T16:09:05+00:00",
+   "weekday": "Fri",
+   "minutes": 25.116666666666667,
+   "other_market_events_inside": 7,
+   "silent_share": 0.9986728599867286,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-11-20T19:17:08+00:00",
+   "weekday": "Fri",
+   "minutes": 134.1,
+   "other_market_events_inside": 151,
+   "silent_share": 0.9632115336813324,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-11-20T19:21:01+00:00",
+   "weekday": "Fri",
+   "minutes": 129.15,
+   "other_market_events_inside": 0,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "BTC",
+   "start_utc": "2026-11-27T09:00:02+00:00",
+   "weekday": "Fri",
+   "minutes": 38.78333333333333,
+   "other_market_events_inside": 1,
+   "silent_share": 1.0,
+   "halt": true
+  },
+  {
+   "currency": "ETH",
+   "start_utc": "2026-11-27T09:00:03+00:00",
+   "weekday": "Fri",
+   "minutes": 38.8,
+   "other_market_events_inside": 7,
+   "silent_share": 0.9991408934707904,
+   "halt": true
+  }
+ ],
+ "options_after_expiry_detail": [
+  {
+   "instrument": "BTC-15JUL26-65500-C",
+   "trade_utc": "2026-07-15T08:01:59.481000+00:00",
+   "s_after_expiry": "119.4810000000000000"
+  },
+  {
+   "instrument": "BTC-15JUL26-66000-C",
+   "trade_utc": "2026-07-15T08:02:01.183000+00:00",
+   "s_after_expiry": "121.1830000000000000"
+  },
+  {
+   "instrument": "BTC-15JUL26-66500-C",
+   "trade_utc": "2026-07-15T08:02:03.154000+00:00",
+   "s_after_expiry": "123.1540000000000000"
+  },
+  {
+   "instrument": "BTC-15JUL26-66500-C",
+   "trade_utc": "2026-07-15T08:02:03.154000+00:00",
+   "s_after_expiry": "123.1540000000000000"
+  },
+  {
+   "instrument": "BTC-15JUL26-65500-C",
+   "trade_utc": "2026-07-15T08:02:16.555000+00:00",
+   "s_after_expiry": "136.5550000000000000"
+  },
+  {
+   "instrument": "BTC-15JUL26-64500-C",
+   "trade_utc": "2026-07-15T08:02:34.805000+00:00",
+   "s_after_expiry": "154.8050000000000000"
+  }
+ ],
+ "live_perp_seq": [
+  {
+   "instrument": "BTC-PERPETUAL",
+   "trades": 419845,
+   "seq_span": 419845,
+   "distinct_seq": 419845,
+   "from_utc": "2026-11-28T05:50:56.517000+00:00",
+   "to_utc": "2026-11-29T08:45:32.997000+00:00"
+  },
+  {
+   "instrument": "ETH-PERPETUAL",
+   "trades": 153595,
+   "seq_span": 153595,
+   "distinct_seq": 153595,
+   "from_utc": "2026-11-28T05:50:57.608000+00:00",
+   "to_utc": "2026-11-29T08:45:36.207000+00:00"
+  }
+ ],
+ "tables": [
+  {
+   "table": "futures_bars_1s",
+   "rows": 23645474,
+   "bytes": 2784419840
+  },
+  {
+   "table": "trades",
+   "rows": 6091960,
+   "bytes": 1628479488
+  },
+  {
+   "table": "option_quotes",
+   "rows": 523420,
+   "bytes": 139755520
+  },
+  {
+   "table": "instruments",
+   "rows": 40810,
+   "bytes": 22487040
+  },
+  {
+   "table": "future_quotes",
+   "rows": 8568,
+   "bytes": 2080768
+  },
+  {
+   "table": "collector_runs",
+   "rows": 4643,
+   "bytes": 1245184
+  },
+  {
+   "table": "index_prices",
+   "rows": 612,
+   "bytes": 131072
+  }
+ ],
+ "database_bytes": 4587321023,
+ "log_seq_gaps": {
+  "backfill_futures_bars BTC": {
+   "days_logged": 365,
+   "days_with_gaps": 0,
+   "total_gaps": 0
+  },
+  "backfill_futures_bars ETH": {
+   "days_logged": 365,
+   "days_with_gaps": 0,
+   "total_gaps": 0
+  },
+  "backfill_perp_bars BTC": {
+   "days_logged": 365,
+   "days_with_gaps": 0,
+   "total_gaps": 0
+  },
+  "backfill_perp_bars ETH": {
+   "days_logged": 365,
+   "days_with_gaps": 0,
+   "total_gaps": 0
+  }
+ },
+ "perp_seq_check": {
+  "BTC": {
+   "days_checked": 365,
+   "days_mismatch": 161,
+   "cumulative_unexplained": 8,
+   "max_abs_running": 10,
+   "trades_served": 60248138,
+   "missing_trades_total": 8,
+   "worst": [
+    {
+     "day": "2026-08-17",
+     "seq_advance": 40465,
+     "served": 40455
+    },
+    {
+     "day": "2026-08-18",
+     "seq_advance": 36290,
+     "served": 36300
+    },
+    {
+     "day": "2026-02-03",
+     "seq_advance": 204234,
+     "served": 204225
+    },
+    {
+     "day": "2026-02-04",
+     "seq_advance": 190447,
+     "served": 190455
+    },
+    {
+     "day": "2026-11-27",
+     "seq_advance": 770019,
+     "served": 770011
+    }
+   ]
+  },
+  "ETH": {
+   "days_checked": 365,
+   "days_mismatch": 170,
+   "cumulative_unexplained": -3,
+   "max_abs_running": 5,
+   "trades_served": 28578308,
+   "missing_trades_total": -3,
+   "worst": [
+    {
+     "day": "2026-04-22",
+     "seq_advance": 61287,
+     "served": 61295
+    },
+    {
+     "day": "2026-06-05",
+     "seq_advance": 166717,
+     "served": 166709
+    },
+    {
+     "day": "2026-06-06",
+     "seq_advance": 105804,
+     "served": 105812
+    },
+    {
+     "day": "2026-04-21",
+     "seq_advance": 69346,
+     "served": 69339
+    },
+    {
+     "day": "2025-12-03",
+     "seq_advance": 93849,
+     "served": 93843
+    }
+   ]
+  }
+ },
+ "perp_step_changes": {
+  "BTC": [
+   {
+    "day": "2026-08-19",
+    "ratio": 3.2961580430354123,
+    "geomean_before": 34912.55549519573,
+    "geomean_after": 115077.3005984096
+   },
+   {
+    "day": "2026-09-19",
+    "ratio": 2.1921692639040673,
+    "geomean_before": 89628.33912165172,
+    "geomean_after": 196480.49019725536
+   },
+   {
+    "day": "2026-01-29",
+    "ratio": 2.1651811498141864,
+    "geomean_before": 84957.58844254016,
+    "geomean_after": 183948.56902945953
+   }
+  ],
+  "ETH": [
+   {
+    "day": "2026-08-17",
+    "ratio": 3.0550823746093325,
+    "geomean_before": 23439.976869957893,
+    "geomean_after": 71611.06019665879
+   },
+   {
+    "day": "2026-01-25",
+    "ratio": 2.5580302119120533,
+    "geomean_before": 58486.38077896868,
+    "geomean_after": 149609.9290179943
+   },
+   {
+    "day": "2026-02-10",
+    "ratio": 0.4207204171819758,
+    "geomean_before": 148944.59125626725,
+    "geomean_after": 62664.03057033562
+   }
+  ]
+ },
+ "perp_monthly": {
+  "BTC": {
+   "2025-11": {
+    "trades_per_day": 66626.33333333333,
+    "usd_volume_per_day": 488946583.3333333,
+    "usd_per_trade": 7338.638626368953
+   },
+   "2025-12": {
+    "trades_per_day": 103439.2258064516,
+    "usd_volume_per_day": 610175140.967742,
+    "usd_per_trade": 5898.875752506692
+   },
+   "2026-01": {
+    "trades_per_day": 99439.32258064517,
+    "usd_volume_per_day": 541538627.4193548,
+    "usd_per_trade": 5445.920319702175
+   },
+   "2026-02": {
+    "trades_per_day": 143706.85714285713,
+    "usd_volume_per_day": 715473634.6428572,
+    "usd_per_trade": 4978.702122276698
+   },
+   "2026-03": {
+    "trades_per_day": 112843.83870967742,
+    "usd_volume_per_day": 438600312.2580645,
+    "usd_per_trade": 3886.7900744362964
+   },
+   "2026-04": {
+    "trades_per_day": 117621.96666666666,
+    "usd_volume_per_day": 385078682.0,
+    "usd_per_trade": 3273.86705827908
+   },
+   "2026-05": {
+    "trades_per_day": 87960.93548387097,
+    "usd_volume_per_day": 351577252.2580645,
+    "usd_per_trade": 3996.9703633101058
+   },
+   "2026-06": {
+    "trades_per_day": 113005.76666666666,
+    "usd_volume_per_day": 445031547.6666667,
+    "usd_per_trade": 3938.131307753321
+   },
+   "2026-07": {
+    "trades_per_day": 71243.2258064516,
+    "usd_volume_per_day": 247712810.32258064,
+    "usd_per_trade": 3477.0016028688638
+   },
+   "2026-08": {
+    "trades_per_day": 75253.3870967742,
+    "usd_volume_per_day": 288310346.12903225,
+    "usd_per_trade": 3831.1942791129322
+   },
+   "2026-09": {
+    "trades_per_day": 145621.6,
+    "usd_volume_per_day": 538338402.0,
+    "usd_per_trade": 3696.8307036868155
+   },
+   "2026-10": {
+    "trades_per_day": 316857.0,
+    "usd_volume_per_day": 1239440896.1290324,
+    "usd_per_trade": 3911.672761305675
+   },
+   "2026-11": {
+    "trades_per_day": 656718.2962962963,
+    "usd_volume_per_day": 2029335600.7407408,
+    "usd_per_trade": 3090.1158262006925
+   }
+  },
+  "ETH": {
+   "2025-11": {
+    "trades_per_day": 45056.333333333336,
+    "usd_volume_per_day": 143000726.66666666,
+    "usd_per_trade": 3173.820772514408
+   },
+   "2025-12": {
+    "trades_per_day": 81738.19354838709,
+    "usd_volume_per_day": 211486208.77419356,
+    "usd_per_trade": 2587.3609336496856
+   },
+   "2026-01": {
+    "trades_per_day": 75377.29032258065,
+    "usd_volume_per_day": 186976099.41935483,
+    "usd_per_trade": 2480.5362280758814
+   },
+   "2026-02": {
+    "trades_per_day": 115656.82142857143,
+    "usd_volume_per_day": 197076706.17857143,
+    "usd_per_trade": 1703.9782327087742
+   },
+   "2026-03": {
+    "trades_per_day": 80149.90322580645,
+    "usd_volume_per_day": 145126580.32258064,
+    "usd_per_trade": 1810.689401754052
+   },
+   "2026-04": {
+    "trades_per_day": 52275.13333333333,
+    "usd_volume_per_day": 109900639.3,
+    "usd_per_trade": 2102.350243646756
+   },
+   "2026-05": {
+    "trades_per_day": 36870.58064516129,
+    "usd_volume_per_day": 85493758.32258065,
+    "usd_per_trade": 2318.752697316157
+   },
+   "2026-06": {
+    "trades_per_day": 58114.3,
+    "usd_volume_per_day": 98255297.73333333,
+    "usd_per_trade": 1690.7249632763937
+   },
+   "2026-07": {
+    "trades_per_day": 36694.967741935485,
+    "usd_volume_per_day": 57449410.93548387,
+    "usd_per_trade": 1565.5937168144706
+   },
+   "2026-08": {
+    "trades_per_day": 50297.903225806454,
+    "usd_volume_per_day": 84463540.87096775,
+    "usd_per_trade": 1679.2656443704766
+   },
+   "2026-09": {
+    "trades_per_day": 82984.33333333333,
+    "usd_volume_per_day": 131888439.6,
+    "usd_per_trade": 1589.3173362040225
+   },
+   "2026-10": {
+    "trades_per_day": 97726.3870967742,
+    "usd_volume_per_day": 130022025.38709678,
+    "usd_per_trade": 1330.4699912659373
+   },
+   "2026-11": {
+    "trades_per_day": 190536.07407407407,
+    "usd_volume_per_day": 198739225.66666666,
+    "usd_per_trade": 1043.053010472985
+   }
+  }
+ }
+}

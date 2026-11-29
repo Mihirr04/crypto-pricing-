@@ -25,6 +25,8 @@ Guarantees and assumptions:
 - Every job streams its trades page by page (memory is one page plus the day's bars), with a
   cap of MAX_PAGES_PER_DAY pages per stream. Hitting the cap marks the day 'partial'.
 - A day aborted by a Postgres deadlock is rolled back and redone up to DEADLOCK_ATTEMPTS times.
+- Circuit breaker: after MAX_CONSECUTIVE_FAILURES failed day-jobs in a row the run stops with
+  exit code 3 (1 = aborted by an unexpected error, 130 = Ctrl+C).
 """
 import argparse
 import datetime as dt
@@ -54,6 +56,8 @@ JOB_PERP = "backfill_perp_bars"
 # future >100 pages (2026-02-05, which truncated under the collector's 100-page cap).
 MAX_PAGES_PER_DAY = 5000
 DEADLOCK_ATTEMPTS = 3  # a day that deadlocks is rolled back and redone, then marked failed
+MAX_CONSECUTIVE_FAILURES = 3  # circuit breaker: stop the run, the API is likely down
+EXIT_CIRCUIT_BREAKER = 3
 BAR_COLS = ("instrument_id", "bar_start_ms", "last_price", "last_trade_ts_ms", "volume_usd",
             "n_trades", "run_id")
 
@@ -315,13 +319,33 @@ def claim_day(conn: psycopg.Connection, job: str, currency: str, day_ms: int,
     return run_id
 
 
+class CircuitBreaker:
+    """Trips after `limit` consecutive failed day-jobs.
+
+    ok and partial reset the count; skipped days (already ok) leave it unchanged, so a resumed
+    run that skips many days still trips on a failure streak around them.
+    """
+
+    def __init__(self, limit: int = MAX_CONSECUTIVE_FAILURES) -> None:
+        self.limit, self.streak = limit, 0
+
+    def record(self, status: str) -> bool:
+        """Record one day-job status; return True if the breaker has tripped."""
+        if status == "failed":
+            self.streak += 1
+        elif status in ("ok", "partial"):
+            self.streak = 0
+        return self.streak >= self.limit
+
+
 def run_day(conn: psycopg.Connection, client: DeribitClient, job: str, currency: str,
-            day: dt.date, version: str | None) -> None:
+            day: dt.date, version: str | None) -> tuple[str, str | None]:
+    """Process one day-job. Returns (status, error): status is 'skipped', 'ok', 'partial' or 'failed'."""
     day_ms = day_start_ms(day)
     run_id = claim_day(conn, job, currency, day_ms, version)
     if run_id is None:
         log.info("%s %s %-22s skipped: already ok", day, currency, job)
-        return
+        return "skipped", None
     stats = RequestStats()
     try:
         res = retry_on_deadlock(conn, lambda: JOBS[job](conn, client, currency, day_ms, run_id, stats),
@@ -337,6 +361,7 @@ def run_day(conn: psycopg.Connection, client: DeribitClient, job: str, currency:
     log.log(logging.ERROR if status == "failed" else logging.INFO,
             "%s %s %-22s %-7s rows=%-7d requests=%d errors=%d %s%s", day, currency, job, status,
             res.n_rows, stats.n_requests, stats.n_errors, res.note, f" {error}" if error else "")
+    return status, error
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -371,10 +396,17 @@ def main(argv: list[str] | None = None) -> int:
                     conn, hist, live, cur, day_start_ms(args.start), day_start_ms(args.end) + DAY_MS - 1),
                     f"{cur} instruments")
                 log.info("%s instruments upserted: %d", cur, n)
+            breaker = CircuitBreaker()
             for day in days:
                 for cur in args.currencies:
                     for job in args.jobs:
-                        run_day(conn, hist, job, cur, day, version)
+                        status, error = run_day(conn, hist, job, cur, day, version)
+                        if breaker.record(status):
+                            log.error("circuit breaker: %d consecutive failed day-jobs, stopping. "
+                                      "Last: %s %s %s: %s. Rerun the same command once the API "
+                                      "recovers; failed days are redone.",
+                                      breaker.streak, day, cur, job, error)
+                            return EXIT_CIRCUIT_BREAKER
     except KeyboardInterrupt:
         log.warning("interrupted; rerun the same command to resume")
         return 130
