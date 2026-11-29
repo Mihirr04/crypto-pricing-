@@ -3,16 +3,32 @@
 ## Decisions after the 12-month audit (2026-11-29)
 Evidence for each is in `docs/data_audit.md`.
 
-1. **Phase 2 target is market IV from `trades.iv_pct`** (the implied vol of the traded price),
-   not mark IV. Mark IV is Deribit's model output and must never be the training target.
-   Trade prices are noisy (a trade at the bid vs at the ask), so taker `direction` is a feature.
-   - Caveat: `trades.iv_pct` is Deribit's own inversion of the traded price. The forward, rate and
-     time convention it used are not in the trade record, so the target inherits Deribit's
-     assumptions. Recomputing IV from the trade price with our Black-76 and a stated forward would
-     remove that dependency, with Deribit's value kept as a cross-check. Not decided.
+1. **Phase 2 target is our own Black-76 IV, recomputed from each trade's price.** Not mark IV
+   (Deribit's model output, never a training target), and not Deribit's `trades.iv_pct` either.
+   - Forward at trade time t: the option's dated-future basis applied to the perpetual,
+     `F_T(t) = F_T(t0) * perp(t) / perp(t0)`. Here t0 is the dated future's last trade at or before t,
+     and `perp(t)` is the last perpetual price at or before t (same construction as the markout
+     forward below, no lookahead).
+   - Open: daily and weekly expiries usually have no dated future (Deribit uses a synthetic
+     underlying, `SYN.<coin>-<expiry>`). Their basis needs a rule, e.g. interpolating basis between
+     the perpetual and the nearest listed futures by time to expiry. Not decided.
+   - Inversion: Black-76 on the coin price. The option price in USD is `price * F` for Deribit's
+     inverse options. That coin-to-USD step is unverified (CLAUDE.md) and must be tested in Phase 1
+     before this target is trusted.
+   - Deribit's `trades.iv_pct` is a cross-check only. The disagreement (ours minus Deribit's, in vol
+     points) is logged as a data-quality metric, by expiry bucket and over time.
+   - Trade prices are noisy (a trade at the bid vs at the ask), so taker `direction` is a feature.
 2. **Phase 4 depends on live quotes collected from 2026-11-28 onward.** The history API has no
    quotes or order book, so the scheduled collector must keep running. Any gap in
-   `collector_runs` (job 'quotes') is a permanent hole in the Phase 4 data.
+   `collector_runs` (job 'quotes') is a permanent hole in the Phase 4 data. The health check
+   (`src/collect/health.py`, task `\CryptoPricing\CollectorHealth`, every 15 min) alerts when no
+   quotes run succeeded in the last 15 minutes, and logs missed slots per UTC day to
+   `logs/health_YYYYMMDD.log`.
+   - Known hole: 2026-11-29 08:50 to 22:10 UTC (159 slots) plus 17 slots earlier that morning.
+     The laptop was in sleep or Modern Standby (Windows Kernel-Power events). The battery (DC)
+     sleep timeout was 3 minutes. The health check cannot alert while the machine is asleep; it
+     reports the hole on the first check after waking.
+   - Deliberate hole: 2026-11-29 22:55 and 23:00 UTC (2 slots), collector disabled to test the alert.
 3. **Markout horizons: 10 s, 60 s, 5 min.** 1 s is dropped: the perpetual trades in only 28% (BTC)
    and 19% (ETH) of seconds, with p99 staleness of 31 to 49 s. Markout windows are dropped if they
    span a detected halt (`no_trade_windows` in `src/clean/audit.py`, silent share >= 0.8). They are
@@ -51,14 +67,16 @@ Back-month futures can go minutes without a trade, so a markout built on an old 
 reliable. Storing `t - t0` lets stale-basis markouts be filtered or down-weighted, and lets us
 report how sensitive results are to the staleness cutoff.
 
-**IV:** held at the latest option snapshot at or before t (no lookahead).
-**Open question:** snapshots exist only from 2026-11-28, so the 12-month history has no snapshot
-IV. Candidates: the trade's own IV (it then cancels from the markout except via the forward move),
-or IV interpolated from earlier trades of the same expiry. To be decided before Phase 3.
+**IV (decided 2026-11-29):** the trade's own recomputed Black-76 IV (Decision 1), held constant
+over the horizon. Snapshot IV is not used, because snapshots exist only from 2026-11-28 and the
+12-month history has none. At t this makes fair value equal the trade price (up to the forward
+construction), so the markout measures the option's repricing from the forward move alone.
+**Limitation:** vega moves are ignored. A trade that is toxic because it anticipated a vol move
+scores as neutral.
+**Validation plan:** on the live-quote period (from 2026-11-28), compute markouts both ways:
+trade IV held constant and IV from the latest snapshot at or before t+N. Report their
+disagreement (distribution and correlation, per horizon) before trusting the 12-month markouts.
 **Fair value at t+N:** Black-76 with that forward and that IV.
-
-**Limitation:** with IV held constant, markouts capture toxicity from forward moves but not from
-vol moves.
 
 **Data dependency:** this needs perpetual prices: 12 months of 1s bars are backfilled
 (`backfill_perp_bars`), and the live collector stores raw perpetual trades going forward.
