@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS future_quotes (
 );
 CREATE INDEX IF NOT EXISTS future_quotes_instr_ts ON future_quotes (instrument_id, exchange_ts_ms);
 
--- Public trades, options and futures.
+-- Public trades. Options: raw, live and backfill. Futures and perpetuals: raw rows exist only from the
+-- live collector before 2026-11-30; from then on futures are stored only as 1s bars (futures_bars_1s).
 CREATE TABLE IF NOT EXISTS trades (
     trade_id       TEXT    PRIMARY KEY,    -- Deribit unique id; dedupes overlapping fetch windows
     trade_seq      BIGINT  NOT NULL,       -- per-instrument sequence; a jump means missed trades
@@ -129,8 +130,10 @@ CREATE TABLE IF NOT EXISTS trades (
 CREATE INDEX IF NOT EXISTS trades_instr_ts ON trades (instrument_id, exchange_ts_ms);
 CREATE INDEX IF NOT EXISTS trades_ts ON trades (exchange_ts_ms);
 
--- 1-second bars of dated futures (job backfill_futures_bars) and of BTC-/ETH-PERPETUAL
--- (job backfill_perp_bars), built by the backfill from history.deribit.com trades. Filter by
+-- 1-second bars of dated futures and BTC-/ETH-PERPETUAL. Written by the backfill from
+-- history.deribit.com (backfill_futures_bars, backfill_perp_bars: a day is deleted and rebuilt)
+-- and by the live trades job (each pass overwrites every bar in its window). A later backfill of
+-- a day replaces the live bars of that day. Filter by
 -- instruments.settlement_period to separate them. Only seconds with at least one trade are
 -- stored; readers take the latest bar at or before a time. Block trades and combo legs are
 -- excluded (negotiated prices, not on-book).
@@ -155,3 +158,52 @@ CREATE TABLE IF NOT EXISTS index_prices (
     run_id                   BIGINT NOT NULL REFERENCES collector_runs (run_id),
     PRIMARY KEY (index_name, recv_ts_ms)
 );
+
+-- Quote coverage (derived, never stored): every due 5-minute slot per currency, whether a 'quotes'
+-- run succeeded for it, the gaps (maximal runs of missed slots) and daily coverage.
+-- Due slot: s from the first recorded quotes slot, step 5 min, with s + 5 min <= now.
+-- Covered: a quotes run for (currency, s) with status 'ok'. Same definitions as src/collect/health.py.
+-- Views are recomputed on every query, so a gap can never be missed or double-counted.
+CREATE OR REPLACE VIEW quote_slots AS
+WITH bounds AS (
+    SELECT min(scheduled_ts_ms) AS lo, (extract(epoch FROM now()) * 1000)::bigint AS now_ms
+    FROM collector_runs WHERE job = 'quotes'
+)
+SELECT c.currency, s.slot_ms,
+       EXISTS (SELECT 1 FROM collector_runs r
+               WHERE r.job = 'quotes' AND r.status = 'ok'
+                 AND r.currency = c.currency AND r.scheduled_ts_ms = s.slot_ms) AS covered
+FROM bounds
+CROSS JOIN (VALUES ('BTC'), ('ETH')) AS c (currency)
+CROSS JOIN LATERAL generate_series(bounds.lo, bounds.now_ms - 300000, 300000) AS s (slot_ms);
+
+-- One row per gap. gap_end_ms is exclusive (start of the first slot after the gap).
+-- ongoing = TRUE if the gap reaches the most recent due slot (still open).
+CREATE OR REPLACE VIEW quote_gaps AS
+WITH missed AS (
+    SELECT currency, slot_ms,
+           slot_ms - 300000 * row_number() OVER (PARTITION BY currency ORDER BY slot_ms) AS grp
+    FROM quote_slots WHERE NOT covered
+), last_due AS (
+    SELECT max(slot_ms) AS slot_ms FROM quote_slots
+)
+SELECT m.currency,
+       min(m.slot_ms)          AS gap_start_ms,
+       max(m.slot_ms) + 300000 AS gap_end_ms,
+       count(*)                AS n_slots,
+       to_timestamp(min(m.slot_ms) / 1000.0) AT TIME ZONE 'UTC'          AS gap_start_utc,
+       to_timestamp((max(m.slot_ms) + 300000) / 1000.0) AT TIME ZONE 'UTC' AS gap_end_utc,
+       max(m.slot_ms) = (SELECT slot_ms FROM last_due) AS ongoing
+FROM missed m
+GROUP BY m.currency, m.grp;
+
+-- Daily coverage per currency (UTC days). The first and current day are partial by construction.
+CREATE OR REPLACE VIEW quote_coverage_daily AS
+SELECT (to_timestamp(slot_ms / 1000.0) AT TIME ZONE 'UTC')::date AS day_utc,
+       currency,
+       count(*)                                   AS due_slots,
+       count(*) FILTER (WHERE covered)            AS covered_slots,
+       count(*) FILTER (WHERE NOT covered)        AS missed_slots,
+       round(100.0 * count(*) FILTER (WHERE covered) / count(*), 2) AS coverage_pct
+FROM quote_slots
+GROUP BY 1, 2;

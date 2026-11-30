@@ -38,6 +38,7 @@ from typing import Any, Callable, Iterable
 
 import psycopg
 
+from src.collect.bars import BAR_COLS, BarAccumulator, bars_1s  # noqa: F401 (bars_1s re-exported)
 from src.collect.collector import (
     TRADE_COLS, TRADE_PAGE_SIZE, JobResult, code_version, finish_run, insert_many,
     instrument_row, resolve_ids, setup_logging, trade_row, upsert_instruments,
@@ -58,8 +59,6 @@ MAX_PAGES_PER_DAY = 5000
 DEADLOCK_ATTEMPTS = 3  # a day that deadlocks is rolled back and redone, then marked failed
 MAX_CONSECUTIVE_FAILURES = 3  # circuit breaker: stop the run, the API is likely down
 EXIT_CIRCUIT_BREAKER = 3
-BAR_COLS = ("instrument_id", "bar_start_ms", "last_price", "last_trade_ts_ms", "volume_usd",
-            "n_trades", "run_id")
 
 log = logging.getLogger("collector")  # same logger as the collector, file prefix 'backfill'
 
@@ -79,45 +78,6 @@ def seq_gaps_of(seqs: Iterable[int]) -> int:
     """
     s = sorted(set(seqs))
     return sum(b - a - 1 for a, b in zip(s, s[1:]))
-
-
-
-class BarAccumulator:
-    """1-second bars built incrementally from deduplicated trades of ONE instrument.
-
-    Bar s covers s <= timestamp < s + 1000. The bar's last trade is the one with the largest
-    (timestamp, trade_seq), so the result does not depend on input order or on how pages split
-    a second. Block trades and combo legs are excluded (negotiated prices, not on-book).
-    """
-
-    def __init__(self) -> None:
-        self._bars: dict[int, list] = {}  # s -> [(ts, seq) of last trade, last price, volume, count]
-
-    def add(self, trades: Iterable[dict[str, Any]]) -> None:
-        for t in trades:
-            if t.get("block_trade_id") or t.get("combo_id"):
-                continue
-            key = (t["timestamp"], t["trade_seq"])
-            s = t["timestamp"] - t["timestamp"] % 1000
-            b = self._bars.get(s)
-            if b is None:
-                self._bars[s] = [key, t["price"], t["amount"], 1]
-            else:
-                if key > b[0]:
-                    b[0], b[1] = key, t["price"]
-                b[2] += t["amount"]
-                b[3] += 1
-
-    def rows(self) -> list[tuple[int, float, int, float, int]]:
-        """Sorted (bar_start_ms, last_price, last_trade_ts_ms, volume_usd, n_trades)."""
-        return [(s, b[1], b[0][0], b[2], b[3]) for s, b in sorted(self._bars.items())]
-
-
-def bars_1s(trades: list[dict[str, Any]]) -> list[tuple[int, float, int, float, int]]:
-    """1-second bars from a complete list of deduplicated trades of ONE instrument."""
-    acc = BarAccumulator()
-    acc.add(trades)
-    return acc.rows()
 
 
 def stream_trades(client: DeribitClient, stats: RequestStats, method: str, from_ms: int, to_ms: int,

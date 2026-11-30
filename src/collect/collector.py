@@ -7,8 +7,11 @@ Assumptions (stated explicitly, see docs/data_collection.md):
 - Cadence: 5-minute grid. scheduled_ts_ms = floor(now / 300_000) * 300_000.
 - Quotes come from public/get_book_summary_by_currency only. That endpoint has no top-of-book
   sizes and no bid/ask IV, so those columns are NULL with source = 'book_summary'.
-- Trades window is [prev_to - 60 s, now]. The overlap catches trades published late;
-  the trade_id primary key drops duplicates.
+- Trades window is [prev_to - 60 s, now], start rounded down to a whole second. The overlap
+  catches trades published late. Option trades are stored raw (the trade_id primary key drops
+  duplicates); futures and perpetual trades are stored only as 1-second bars, rebuilt and
+  overwritten for every second in the window (raw futures trades are recoverable from history).
+- A truncated trades window records how far it got (trades_to_ts_ms), so the next pass resumes there.
 - Instruments are never deleted. Anything absent from the active list is set is_active = FALSE.
 - Values are stored in Deribit's units (coin for option prices, USD for futures, IV in percent).
 """
@@ -23,6 +26,7 @@ from typing import Any, Callable
 import psycopg
 import requests
 
+from src.collect.bars import BarAccumulator, dedupe_by_id, upsert_bars
 from src.collect.deribit_client import DeribitClient, RequestStats, now_ms
 from src.db.connection import REPO_ROOT, connect
 
@@ -290,28 +294,62 @@ def fetch_paged(client: DeribitClient, stats: RequestStats, method: str, from_ms
     return out, True
 
 
+def covered_to(trades: list[dict[str, Any]], truncated: bool, from_ms: int, to_ms: int) -> int:
+    """Last ms up to which a fetched window is known complete.
+
+    Not truncated: to_ms. Truncated: one ms before the last fetched trade's timestamp (trades at
+    that ms may be cut off mid-page), so the next pass resumes from there instead of leaving a
+    hole. If that would not advance past from_ms (a full page inside one millisecond), give up on
+    the rest of the window and return to_ms, as the window is then unrecoverable live anyway.
+    """
+    if not truncated:
+        return to_ms
+    last = max((t["timestamp"] for t in trades), default=from_ms)
+    return last - 1 if last - 1 > from_ms else to_ms
+
+
+def future_bar_rows(trades: list[dict[str, Any]], ids: dict[str, int], run_id: int) -> list[tuple]:
+    """1-second bars per futures instrument from one window's trades (deduplicated here)."""
+    accs: dict[int, BarAccumulator] = {}
+    for t in dedupe_by_id(trades):
+        iid = ids.get(t["instrument_name"])
+        if iid is not None:
+            accs.setdefault(iid, BarAccumulator()).add([t])
+    return [(iid, *bar, run_id) for iid, acc in accs.items() for bar in acc.rows()]
+
+
 def job_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
                run_id: int, stats: RequestStats) -> JobResult:
+    """Option trades stored raw in `trades`; futures trades (dated and perpetual) stored only as
+    1-second bars in `futures_bars_1s` (raw futures trades are recoverable from the history API).
+
+    Window [w0, w1]: w1 = now, w0 = (previous covered end - 60 s) rounded down to a whole second.
+    Every bar with bar_start >= w0 is rebuilt from all of its trades in the window and overwrites
+    the stored bar. The bar containing w1 may be incomplete; the next pass starts at least 60 s
+    earlier, so it is rebuilt in full then.
+    """
     prev_to = conn.execute(
         "SELECT max(trades_to_ts_ms) FROM collector_runs "
         "WHERE job = 'trades' AND currency = %s AND status IN ('ok', 'partial')",
         (currency,),
     ).fetchone()[0]
     to_ms = now_ms()
-    from_ms = prev_to - TRADE_OVERLAP_MS if prev_to is not None else to_ms - FIRST_TRADE_LOOKBACK_MS
-    trades: list[dict[str, Any]] = []
-    truncated = False
-    for kind in ("option", "future"):
-        batch, trunc = fetch_trades(client, stats, currency, kind, from_ms, to_ms)
-        trades += batch
-        truncated = truncated or trunc
-    ids = resolve_ids(conn, client, stats, [t["instrument_name"] for t in trades])
-    rows = [trade_row(t, ids[t["instrument_name"]], run_id) for t in trades if t["instrument_name"] in ids]
-    skipped = len(trades) - len(rows)
-    n = insert_many(conn, "trades", TRADE_COLS, rows)
-    return JobResult(n_rows=n, partial=truncated or skipped > 0, trades_from_ts_ms=from_ms,
-                     trades_to_ts_ms=to_ms, trades_truncated=truncated,
-                     note=f"{len(trades)} fetched, {skipped} skipped, truncated={truncated}")
+    start = prev_to - TRADE_OVERLAP_MS if prev_to is not None else to_ms - FIRST_TRADE_LOOKBACK_MS
+    from_ms = start - start % 1000  # whole seconds, so the first bar is complete
+    opts, trunc_o = fetch_trades(client, stats, currency, "option", from_ms, to_ms)
+    futs, trunc_f = fetch_trades(client, stats, currency, "future", from_ms, to_ms)
+    truncated = trunc_o or trunc_f
+    covered = min(covered_to(opts, trunc_o, from_ms, to_ms), covered_to(futs, trunc_f, from_ms, to_ms))
+    ids = resolve_ids(conn, client, stats, [t["instrument_name"] for t in opts + futs])
+    opt_rows = [trade_row(t, ids[t["instrument_name"]], run_id) for t in opts if t["instrument_name"] in ids]
+    bar_rows = future_bar_rows(futs, ids, run_id)
+    skipped = len(opts) - len(opt_rows) + sum(t["instrument_name"] not in ids for t in futs)
+    n_opt = insert_many(conn, "trades", TRADE_COLS, opt_rows)
+    n_bars = upsert_bars(conn, bar_rows)
+    return JobResult(n_rows=n_opt + n_bars, partial=truncated or skipped > 0, trades_from_ts_ms=from_ms,
+                     trades_to_ts_ms=covered, trades_truncated=truncated,
+                     note=f"{len(opts)} option trades ({n_opt} new), {len(futs)} futures trades -> "
+                          f"{n_bars} bars, {skipped} skipped, truncated={truncated}")
 
 
 # ---------------------------------------------------------------- index
