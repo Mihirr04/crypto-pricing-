@@ -42,6 +42,25 @@ Evidence for each is in `docs/data_audit.md`.
    (`exchange_ts_ms > expiration_ts_ms`). They stay in the raw tables; exclusion happens in
    cleaning.
 
+## Quote coverage is partial by design (decided 2026-11-30)
+The laptop stays the only live collector; no cloud server (docs/cloud_collector_plan.md is kept as
+a future option only). The collector stops whenever the laptop sleeps, so the 5-minute quote
+snapshots have gaps, and those gaps are permanent (the history API serves no quotes).
+
+- **Tracking:** every gap is derived from `collector_runs` by the views `quote_slots`,
+  `quote_gaps` (one row per maximal run of missed slots, per currency) and `quote_coverage_daily`
+  (src/db/schema.sql). A slot counts as covered only if its 'quotes' run has status 'ok'.
+  `python -m src.collect.coverage` prints total coverage, daily coverage and every gap. As of
+  2026-11-30 03:10 UTC: 344 of 543 due slots covered (63.4%) per currency, 7 gaps, the longest
+  159 slots (2026-11-29 08:55 to 22:10 UTC).
+- **Phase 4 runs only on contiguous stretches** of covered slots (both currencies covered) of at
+  least a stated minimum length. The minimum is fixed before any Phase 4 result is computed and
+  reported with the results; stretches shorter than it are not used, and no gap is ever
+  interpolated or forward-filled across.
+- **The README will report total quote coverage** (covered / due slots per currency, the date
+  range, and the hours usable after the minimum-stretch filter), from the views above.
+- Trades and 1s bars are not affected: the daily backfill rebuilds them from the history API.
+
 ## Phase 3 markouts (planned, not built)
 Markouts need an option's fair value at t+N after each trade (N = 10 s, 60 s, 5 min; see Decisions).
 Option quotes are only 5-minute snapshots, so fair value at t+N is rebuilt from futures data.
@@ -79,7 +98,8 @@ disagreement (distribution and correlation, per horizon) before trusting the 12-
 **Fair value at t+N:** Black-76 with that forward and that IV.
 
 **Data dependency:** this needs perpetual prices: 12 months of 1s bars are backfilled
-(`backfill_perp_bars`), and the live collector stores raw perpetual trades going forward.
+(`backfill_perp_bars`), and the live collector writes 1s bars going forward (from 2026-11-30;
+raw perpetual trades only before that).
 
 ## Backfill data quality caveats
 - **Gap-check blind spot.** The `trade_seq` check counts missing sequence numbers between an

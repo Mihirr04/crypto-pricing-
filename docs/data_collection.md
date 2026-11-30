@@ -8,7 +8,7 @@ Schema with per-column units: `src/db/schema.sql`. Collector: `src/collect/colle
 |---|---|---|
 | instruments | `public/get_instruments` (option, future) | `instruments` |
 | quotes | `public/get_book_summary_by_currency` (option, future) | `option_quotes`, `future_quotes` |
-| trades | `public/get_last_trades_by_currency_and_time` (option, future) | `trades` |
+| trades | `public/get_last_trades_by_currency_and_time` (option, future) | options: `trades` (raw); futures and perpetuals: `futures_bars_1s` (1s bars, from 2026-11-30) |
 | index | `public/get_index_price` | `index_prices` |
 
 Each job execution writes one row to `collector_runs`.
@@ -37,8 +37,13 @@ Each job execution writes one row to `collector_runs`.
 2. Truncated trade windows: `collector_runs.trades_truncated = TRUE`.
 3. Missed individual trades: jumps in `trades.trade_seq` within one instrument.
 
-The trades window starts 60 s before the previous run's end, so late-published trades are
-caught. `trade_id` is the primary key, so the overlap does not create duplicates.
+The trades window starts 60 s before the previous run's end (rounded down to a whole second), so
+late-published trades are caught. Option trades: `trade_id` is the primary key, so the overlap does
+not create duplicates. Futures trades are not stored raw (the history API can always serve them);
+each pass rebuilds and overwrites the 1s bar of every second in its window, which also completes
+the possibly partial last bar of the previous pass. Raw futures rows written before 2026-11-30 are
+kept. If a window is truncated (100-page cap), `trades_to_ts_ms` records how far it got and the
+next pass resumes there; the daily backfill rebuilds whole days of bars regardless.
 
 ## Known limitation for Phase 3 (toxic-flow markouts)
 5-minute option snapshots cannot give short-horizon markouts directly. The plan and its
