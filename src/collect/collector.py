@@ -17,10 +17,11 @@ Assumptions (stated explicitly, see docs/data_collection.md):
 """
 import json
 import logging
-import subprocess
+import re
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import psycopg
@@ -57,16 +58,44 @@ def slot_start(ts_ms: int) -> int:
     return ts_ms - ts_ms % SLOT_MS
 
 
-def code_version() -> str | None:
-    """Short git hash of the working tree, with '+dirty' if there are uncommitted changes."""
+UNKNOWN_VERSION = "unknown"
+_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 or SHA-256 object names
+
+
+def code_version(repo_root: Path = REPO_ROOT) -> str:
+    """Short commit hash of HEAD (7 hex chars), or 'unknown' if it cannot be read.
+
+    Reads git's files directly instead of running git: no child process that a task time limit or
+    sleep can cut off, and nothing is written, so no .git/index.lock can be left behind (the old
+    `git status` call refreshed the index under that lock). Resolution, as git stores it:
+    .git/HEAD holds 'ref: <ref>' or a detached hash; a ref is read from the loose file .git/<ref>,
+    else from .git/packed-refs. A linked worktree's .git is a file 'gitdir: <path>', whose refs
+    live in the common dir named by <path>/commondir.
+    Limitation: uncommitted changes are not detected (that needs the index comparison git status
+    does), so the value identifies the commit only.
+    """
     try:
-        def git(*args: str) -> str:
-            return subprocess.run(
-                ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True
-            ).stdout.strip()
-        return git("rev-parse", "--short", "HEAD") + ("+dirty" if git("status", "--porcelain") else "")
-    except (OSError, subprocess.CalledProcessError):
-        return None
+        git_dir = repo_root / ".git"
+        if git_dir.is_file():
+            git_dir = (repo_root / git_dir.read_text().split(":", 1)[1].strip()).resolve()
+        common = git_dir
+        if (git_dir / "commondir").is_file():
+            common = (git_dir / (git_dir / "commondir").read_text().strip()).resolve()
+        head = (git_dir / "HEAD").read_text().strip()
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            loose = common / ref
+            if loose.is_file():
+                sha = loose.read_text().strip()
+            else:
+                sha = next(parts[0] for line in (common / "packed-refs").read_text().splitlines()
+                           if line and line[0] not in "#^" and len(parts := line.split()) == 2
+                           and parts[1] == ref)
+        else:
+            sha = head
+        return sha[:7] if _SHA_RE.fullmatch(sha) else UNKNOWN_VERSION
+    except (OSError, ValueError, IndexError, StopIteration):
+        return UNKNOWN_VERSION
 
 
 def insert_many(conn: psycopg.Connection, table: str, cols: tuple[str, ...], rows: list[tuple]) -> int:

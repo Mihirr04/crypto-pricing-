@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS collector_runs (
     trades_to_ts_ms   BIGINT,            -- trades job only: requested window end (inclusive)
     trades_truncated  BOOLEAN,           -- trades job only: TRUE if paging stopped before the window end
     error             TEXT,              -- error type and message; never credentials
-    code_version      TEXT,              -- git commit hash of the collector, '+dirty' if uncommitted changes
+    code_version      TEXT,              -- short git commit hash read from .git files; 'unknown' if unreadable.
+                                         -- Before 2026-11-30: '+dirty' suffix if uncommitted changes, NULL if git failed
     UNIQUE (job, currency, scheduled_ts_ms)
 );
 -- Job values. Dropped and re-added so that re-running this file updates an existing table.
