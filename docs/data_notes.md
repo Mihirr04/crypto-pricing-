@@ -29,6 +29,8 @@ Evidence for each is in `docs/data_audit.md`.
      sleep timeout was 3 minutes. The health check cannot alert while the machine is asleep; it
      reports the hole on the first check after waking.
    - Deliberate hole: 2026-11-29 22:55 and 23:00 UTC (2 slots), collector disabled to test the alert.
+   - Known hole: 2026-11-30 17:50 to 2026-12-08 22:15 UTC (about 2,360 slots per currency), database
+     unreachable. See "Collector outage 2026-11-30 to 2026-12-08" below.
 3. **Markout horizons: 10 s, 60 s, 5 min.** 1 s is dropped: the perpetual trades in only 28% (BTC)
    and 19% (ETH) of seconds, with p99 staleness of 31 to 49 s. Markout windows are dropped if they
    span a detected halt (`no_trade_windows` in `src/clean/audit.py`, silent share >= 0.8). They are
@@ -98,8 +100,9 @@ disagreement (distribution and correlation, per horizon) before trusting the 12-
 **Fair value at t+N:** Black-76 with that forward and that IV.
 
 **Data dependency:** this needs perpetual prices: 12 months of 1s bars are backfilled
-(`backfill_perp_bars`), and the live collector writes 1s bars going forward (from 2026-11-30;
-raw perpetual trades only before that).
+(`backfill_perp_bars`), and the live collector writes 1s bars going forward (from 2026-11-30).
+The raw perpetual and futures trades collected before that were deleted on 2026-12-08, after
+verification (docs/data_collection.md, Verification); the bars and the history API hold the same data.
 
 ## Backfill data quality caveats
 - **Gap-check blind spot.** The `trade_seq` check counts missing sequence numbers between an
@@ -142,6 +145,32 @@ in trade order, so lock ordering could not prevent a cycle. Fix: unique and key 
 in the SET list, so the upsert takes `FOR NO KEY UPDATE`, which is compatible with KEY SHARE
 (verified on a scratch table). Remaining rare cycles (two instrument writers touching the same
 rows) are handled by redoing the day up to 3 times on `DeadlockDetected`.
+
+## Collector outage 2026-11-30 to 2026-12-08
+- **What:** every collector pass from 2026-11-30 17:50 UTC to 2026-12-08 22:10 UTC aborted before
+  writing anything. The last ok pass was 17:45. The first passes failed with "password
+  authentication failed for user postgres". From 18:35 every pass failed with "failed to resolve
+  host": the DATABASE_URL in .env no longer parsed, and part of it was read as the hostname.
+- **Cause:** a database credentials change that the collector's .env did not match, then a
+  malformed connection string. Fixed 2026-12-08: passwordless URL with trust authentication on
+  localhost. The first pass after the fix (22:15 UTC) succeeded.
+- **Detection failed in practice:** the health check also could not connect. It logged ALERT
+  and raised a Windows notification every 15 minutes for 8 days, and nothing was done.
+  A local alert is not enough on its own; check `logs/health_*.log` or `python -m src.collect.coverage`
+  at the start of every work session.
+- **Permanent loss:** option and future quote snapshots and index prices for the whole period,
+  about 2,360 five-minute slots per currency. The history API has no quotes, so Phase 4 cannot use
+  this stretch (see "Quote coverage is partial by design").
+- **Recovered:** option trades and futures and perpetual 1s bars for 2026-11-30 to 2026-12-07 were
+  backfilled (all 48 day-jobs ok, seq_gaps = 0). 2026-12-08 is covered by the next daily backfill.
+- **Found on recovery:** the live trades endpoint serves only about 24 h, so the collector's own
+  catch-up could not fill the gap (docs/data_collection.md, Live API retention). Such runs are now
+  marked partial, and a daily 14-day backfill task fills these holes automatically.
+- **Earlier raw gap (closed):** live run 4671 (2026-11-29) caught up 13 hours, hit the 100-page cap
+  partway through one millisecond, and the code of that time marked the whole window covered. So
+  raw BTC futures trades were missing from 2026-11-29 11:55:07 to 22:10:29 UTC. Fixed in 59ecdab
+  (truncated windows resume). The bars for that day come from the backfill and are complete, and
+  the raw rows have since been deleted.
 
 ## Possible later upgrade (not built)
 Deribit's WebSocket mark price channel (`markprice.options.<index_name>`) streams option mark

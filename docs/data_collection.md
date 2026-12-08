@@ -36,14 +36,44 @@ Each job execution writes one row to `collector_runs`.
    (`status` not in `ok`/`partial`, or `status = 'running'` with `finished_ts_ms` NULL after a crash).
 2. Truncated trade windows: `collector_runs.trades_truncated = TRUE`.
 3. Missed individual trades: jumps in `trades.trade_seq` within one instrument.
+4. Trades windows beyond live retention: `job = 'trades'`, `status = 'partial'` and `error` starting
+   "window exceeds live API retention". The covered range is filled by the daily backfill.
 
 The trades window starts 60 s before the previous run's end (rounded down to a whole second), so
 late-published trades are caught. Option trades: `trade_id` is the primary key, so the overlap does
 not create duplicates. Futures trades are not stored raw (the history API can always serve them);
 each pass rebuilds and overwrites the 1s bar of every second in its window, which also completes
-the possibly partial last bar of the previous pass. Raw futures rows written before 2026-11-30 are
-kept. If a window is truncated (100-page cap), `trades_to_ts_ms` records how far it got and the
-next pass resumes there; the daily backfill rebuilds whole days of bars regardless.
+the possibly partial last bar of the previous pass. Raw futures rows written before 2026-11-30
+(1,058,819 rows, 2026-11-28 05:50 to 2026-11-30 03:00 UTC) were verified against the history API
+and the bars, then deleted on 2026-12-08; `trades` now holds option trades only. If a window is
+truncated (100-page cap), `trades_to_ts_ms` records how far it got and the next pass resumes there;
+the daily backfill rebuilds whole days of bars regardless.
+
+## Live API retention (observed 2026-12-08)
+The live trades endpoint serves only about the last 24 hours. After the 8-day outage
+(docs/data_notes.md), a catch-up window starting 2026-11-30 got trades only from 2026-12-07 22:14,
+24 h before the request. So any outage longer than about a day leaves a hole that only the history
+backfill can fill. A trades run whose window starts more than 23 h before the run
+(`LIVE_TRADES_RETENTION_MS`) is recorded as `partial` with `error` =
+"window exceeds live API retention, needs backfill: ...". It still advances `trades_to_ts_ms`;
+otherwise every later pass would restart from the same unreachable point.
+
+## Daily backfill
+Task `\CryptoPricing\DailyBackfill`, daily at 06:00 local (11:00 UTC in winter), runs
+`python -m src.collect.backfill --last-days 14` with all three jobs (option trades, dated futures
+bars, perpetual bars). Days already 'ok' are skipped and failed or partial ones are redone, so it
+self-heals after outages of up to 14 days. A missed start runs as soon as possible afterwards
+(StartWhenAvailable); a second start while one is running is ignored; time limit 12 h. Like the
+collector, it runs only while the user is logged on.
+
+## Verification
+`python -m scripts.verify_bars_vs_raw --start D1 --end D2` rebuilds every 1s bar from the history
+API's on-book trades (independently of `src/collect/bars.py`) and compares count, volume, last
+price and last trade time with `futures_bars_1s`. It also compares any raw futures rows in `trades`
+with the bars. Exit code 0 means everything matched. 2026-11-28 to 2026-11-30, run 2026-12-08:
+88 of 88 instrument-days matched exactly. Every raw-vs-bars difference was a combo/block trade
+(excluded from bars by design) or one of two raw collection edges.
+
 
 ## Known limitation for Phase 3 (toxic-flow markouts)
 5-minute option snapshots cannot give short-horizon markouts directly. The plan and its

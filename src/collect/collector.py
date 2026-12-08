@@ -12,6 +12,9 @@ Assumptions (stated explicitly, see docs/data_collection.md):
   duplicates); futures and perpetual trades are stored only as 1-second bars, rebuilt and
   overwritten for every second in the window (raw futures trades are recoverable from history).
 - A truncated trades window records how far it got (trades_to_ts_ms), so the next pass resumes there.
+- The live trades endpoint serves only about the last 24 hours. A window starting more than
+  LIVE_TRADES_RETENTION_MS ago (after an outage) is marked partial with RETENTION_REASON in
+  collector_runs.error; the daily history backfill fills it.
 - Instruments are never deleted. Anything absent from the active list is set is_active = FALSE.
 - Values are stored in Deribit's units (coin for option prices, USD for futures, IV in percent).
 """
@@ -38,6 +41,11 @@ TRADE_OVERLAP_MS = 60_000
 FIRST_TRADE_LOOKBACK_MS = SLOT_MS  # first ever trades run covers the last 5 minutes
 TRADE_PAGE_SIZE = 1000             # Deribit maximum
 MAX_TRADE_PAGES = 100              # per kind per run; beyond this the window is marked truncated
+# Live trades retention. Observed 2026-12-08: after an 8-day outage, a window starting 2026-11-30
+# returned trades only from about 24 h before the request. 23 h leaves a margin. A longer window
+# cannot be complete from the live API, so the run is marked partial for the backfill to fill.
+LIVE_TRADES_RETENTION_MS = 23 * 3600 * 1000
+RETENTION_REASON = "window exceeds live API retention, needs backfill"
 LOG_DIR = REPO_ROOT / "logs"
 
 log = logging.getLogger("collector")
@@ -51,6 +59,7 @@ class JobResult:
     trades_to_ts_ms: int | None = None
     trades_truncated: bool | None = None
     note: str = ""
+    reason: str | None = None  # why a run is partial; stored in collector_runs.error
 
 
 def slot_start(ts_ms: int) -> int:
@@ -356,6 +365,9 @@ def job_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
     Every bar with bar_start >= w0 is rebuilt from all of its trades in the window and overwrites
     the stored bar. The bar containing w1 may be incomplete; the next pass starts at least 60 s
     earlier, so it is rebuilt in full then.
+    If w1 - w0 > LIVE_TRADES_RETENTION_MS, the live API cannot serve the start of the window: the
+    run is partial with RETENTION_REASON, and still advances trades_to_ts_ms as usual (otherwise
+    every later pass would restart from the same unreachable point).
     """
     prev_to = conn.execute(
         "SELECT max(trades_to_ts_ms) FROM collector_runs "
@@ -365,6 +377,7 @@ def job_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
     to_ms = now_ms()
     start = prev_to - TRADE_OVERLAP_MS if prev_to is not None else to_ms - FIRST_TRADE_LOOKBACK_MS
     from_ms = start - start % 1000  # whole seconds, so the first bar is complete
+    beyond_retention = to_ms - from_ms > LIVE_TRADES_RETENTION_MS
     opts, trunc_o = fetch_trades(client, stats, currency, "option", from_ms, to_ms)
     futs, trunc_f = fetch_trades(client, stats, currency, "future", from_ms, to_ms)
     truncated = trunc_o or trunc_f
@@ -375,10 +388,12 @@ def job_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
     skipped = len(opts) - len(opt_rows) + sum(t["instrument_name"] not in ids for t in futs)
     n_opt = insert_many(conn, "trades", TRADE_COLS, opt_rows)
     n_bars = upsert_bars(conn, bar_rows)
-    return JobResult(n_rows=n_opt + n_bars, partial=truncated or skipped > 0, trades_from_ts_ms=from_ms,
-                     trades_to_ts_ms=covered, trades_truncated=truncated,
+    reason = (f"{RETENTION_REASON}: window starts {(to_ms - from_ms) / 3_600_000:.1f} h before the run"
+              if beyond_retention else None)
+    return JobResult(n_rows=n_opt + n_bars, partial=truncated or skipped > 0 or beyond_retention,
+                     trades_from_ts_ms=from_ms, trades_to_ts_ms=covered, trades_truncated=truncated,
                      note=f"{len(opts)} option trades ({n_opt} new), {len(futs)} futures trades -> "
-                          f"{n_bars} bars, {skipped} skipped, truncated={truncated}")
+                          f"{n_bars} bars, {skipped} skipped, truncated={truncated}", reason=reason)
 
 
 # ---------------------------------------------------------------- index
@@ -440,7 +455,7 @@ def run_job(conn: psycopg.Connection, client: DeribitClient, job: str, fn: JobFn
     try:
         res = fn(conn, client, currency, run_id, stats)
         conn.commit()
-        status, error = ("partial" if res.partial else "ok"), None
+        status, error = ("partial" if res.partial else "ok"), res.reason
     except Exception as exc:  # any failure: drop this job's data, record why, carry on with other jobs
         conn.rollback()
         res, status, error = JobResult(n_rows=0), "failed", f"{type(exc).__name__}: {exc}"

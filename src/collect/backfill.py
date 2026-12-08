@@ -10,6 +10,8 @@ Usage, from the repo root (dates are UTC, inclusive):
     .venv\\Scripts\\python.exe -m src.collect.backfill --start 2026-11-25 --end 2026-11-26
     .venv\\Scripts\\python.exe -m src.collect.backfill            # options + dated futures, 365 days
     .venv\\Scripts\\python.exe -m src.collect.backfill --jobs backfill_perp_bars
+    .venv\\Scripts\\python.exe -m src.collect.backfill --last-days 14 --jobs backfill_option_trades backfill_futures_bars backfill_perp_bars
+        (the daily scheduled task \\CryptoPricing\\DailyBackfill, 06:00 local)
 
 Guarantees and assumptions:
 - One transaction per (day, currency, job), logged as one collector_runs row with
@@ -329,9 +331,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--start", type=dt.date.fromisoformat, default=yesterday - dt.timedelta(days=364))
     p.add_argument("--end", type=dt.date.fromisoformat, default=yesterday)
+    p.add_argument("--last-days", type=int, metavar="N",
+                   help="the N completed UTC days ending yesterday (overrides --start/--end); used by the "
+                        "daily scheduled task, so days already 'ok' are skipped and failed ones redone")
     p.add_argument("--currencies", nargs="+", default=list(CURRENCIES), choices=CURRENCIES)
     p.add_argument("--jobs", nargs="+", default=DEFAULT_JOBS, choices=list(JOBS))
     args = p.parse_args(argv)
+    if args.last_days is not None:
+        if args.last_days < 1:
+            p.error("--last-days must be at least 1")
+        args.start, args.end = yesterday - dt.timedelta(days=args.last_days - 1), yesterday
     if args.end < args.start:
         p.error("--end is before --start")
     if args.end >= dt.datetime.now(dt.timezone.utc).date():

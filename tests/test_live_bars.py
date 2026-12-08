@@ -85,3 +85,53 @@ def test_upsert_bars_overwrites_non_key_columns() -> None:
     sql, rows = captured[0]
     assert "ON CONFLICT (instrument_id, bar_start_ms) DO UPDATE SET last_price = EXCLUDED.last_price" in sql
     assert "instrument_id = EXCLUDED" not in sql and [r[0] for r in rows] == [1, 2]
+
+
+def _job_trades_with_prev_end(monkeypatch, prev_to: int, now: int):
+    class Conn:
+        def execute(self, sql, params=None):
+            class R:
+                def fetchone(self_inner): return (prev_to,)
+            return R()
+
+    monkeypatch.setattr(c, "now_ms", lambda: now)
+    monkeypatch.setattr(c, "fetch_trades", lambda client, stats, cur, kind, lo, hi: ([], False))
+    monkeypatch.setattr(c, "resolve_ids", lambda conn, client, stats, names: {})
+    monkeypatch.setattr(c, "insert_many", lambda conn, table, cols, rows: 0)
+    monkeypatch.setattr(c, "upsert_bars", lambda conn, rows: 0)
+    return c.job_trades(Conn(), None, "BTC", run_id=1, stats=None)
+
+
+def test_job_trades_window_beyond_live_retention_is_partial_with_reason(monkeypatch) -> None:
+    now = 1_000 * 86_400_000
+    res = _job_trades_with_prev_end(monkeypatch, now - 8 * 86_400_000, now)  # 8-day outage
+    assert res.partial and not res.trades_truncated
+    assert res.reason.startswith(c.RETENTION_REASON)
+    assert res.trades_to_ts_ms == now                                     # still advances, no restart loop
+
+
+def test_job_trades_window_within_live_retention_is_ok(monkeypatch) -> None:
+    now = 1_000 * 86_400_000
+    # w0 = prev_to - 60 s, so prev_to = now - 23 h + 61 s puts the window 1 s inside the limit
+    res = _job_trades_with_prev_end(monkeypatch, now - c.LIVE_TRADES_RETENTION_MS + 61_000, now)
+    assert not res.partial and res.reason is None
+    res = _job_trades_with_prev_end(monkeypatch, now - c.LIVE_TRADES_RETENTION_MS + 59_000, now)
+    assert res.partial                                                    # 1 s beyond the limit
+
+
+def test_run_job_stores_partial_reason_in_error_column(monkeypatch) -> None:
+    recorded = {}
+
+    class Conn:
+        def execute(self, sql, params=None):
+            class R:
+                def fetchone(self_inner): return (42,)                   # new run_id
+            return R()
+        def commit(self): pass
+        def rollback(self): pass
+
+    monkeypatch.setattr(c, "finish_run", lambda conn, run_id, status, stats, res, error:
+                        recorded.update(run_id=run_id, status=status, error=error))
+    job = lambda conn, client, cur, run_id, stats: c.JobResult(n_rows=0, partial=True, reason="why")
+    c.run_job(Conn(), None, "trades", job, "BTC", 0, "v")
+    assert recorded == {"run_id": 42, "status": "partial", "error": "why"}

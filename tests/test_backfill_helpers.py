@@ -330,3 +330,12 @@ def test_main_stops_after_three_consecutive_failed_day_jobs(monkeypatch) -> None
     code = b.main(["--start", "2026-01-01", "--end", "2026-01-10", "--jobs", b.JOB_PERP])
     assert code == b.EXIT_CIRCUIT_BREAKER
     assert len(calls) == 3                       # 10 days x 2 currencies requested, stopped at 3
+
+
+def test_last_days_covers_n_completed_days_ending_yesterday() -> None:
+    yesterday = dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)
+    args = b.parse_args(["--last-days", "14", "--jobs", *b.JOBS])
+    assert (args.start, args.end) == (yesterday - dt.timedelta(days=13), yesterday)
+    assert args.jobs == list(b.JOBS)
+    with pytest.raises(SystemExit):
+        b.parse_args(["--last-days", "0"])
