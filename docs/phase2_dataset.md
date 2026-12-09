@@ -104,6 +104,15 @@ Parameters fixed before computing any target (top of `src/features/vol_dataset.p
   needs at least 2 trades on each side of +-0.25. RR25 = sigma_25C - sigma_25P. The window is longer
   than for ATM because 25-delta trades are sparser and the skew is used as a slow shape feature,
   not as the target's reference.
+- **Trailing smile benchmark** (step 2, parameters fixed before any evaluation). Pool:
+  population trades of the same expiry in [t - 1 h, t), all moneyness. Least squares
+  sigma = a + b k + c k^2 via the normal equations (window sums from cumulative sums).
+  `smile_iv` = the fit at the trade's own k. Requires at least 8 pool trades, condition number of
+  the 3x3 normal matrix below 1e10, and the trade's k inside [min k, max k] of the pool
+  (interpolation only: a parabola extrapolated into the wings is meaningless). `smile_resid` =
+  sigma_trade - smile_iv. One rule was added after looking at the fits (before any evaluation):
+  33 of 3.1M fits fell outside the IV solver's bracket [0.1, 500] vol points (29 at or below 0),
+  and a prediction outside it is treated as none. Rows with a smile prediction: 3,116,289 (82.5%).
 - **Taker direction:** +1 if the taker bought, -1 if sold. Trade prices sit near the ask for buys
   and near the bid for sells, so this explains part of the target by itself.
 
@@ -123,9 +132,12 @@ index, our IV, delta, n_atm (pool size of the ATM fit), sigma_25C, sigma_25P, De
 - **Own-trade leakage:** changing a trade's own price changes its IV and target but not its
   baseline or RR25. Truncation alone cannot catch this, because the trade itself survives the
   truncation.
-- These tests were checked to fail on two planted bugs: bar prices keyed on bar start instead of
-  last trade (caught by both truncation tests), and a trailing window that includes t (caught by
-  the naive-fit and own-trade tests).
+- The smile benchmark is in the same truncation and own-trade checks, and matches a naive
+  `np.polyfit` loop, including NaN outside the pool's k range.
+- These tests were checked to fail on planted bugs: bar prices keyed on bar start instead of
+  last trade (caught by both truncation tests), a trailing ATM window that includes t (caught by
+  the naive-fit and own-trade tests), and a smile window that includes t (caught by the naive
+  quadratic, own-trade and real-day truncation tests).
 
 ## Results
 
@@ -189,11 +201,97 @@ fixed choice in bold):
 The 1 h window was kept as fixed in advance. A longer window keeps more rows but lets the baseline
 lag the ATM level, which moves into the target. Not tuned on the target.
 
+## Step 2: evaluation harness and non-ML benchmarks
+
+`python -m src.models.evaluation` (`src/models/evaluation.py`, tests in `tests/test_evaluation.py`).
+Tables: `results/phase2_eval_{overall,by_currency,by_moneyness,by_expiry,by_month,coverage}.csv`.
+
+**Protocol.**
+- **Models predict the trade's IV** (decimal; NaN = no prediction). Benchmarks: `flat_atm`
+  (sigma_hat = trailing ATM baseline) and `trailing_smile` (sigma_hat = smile_iv). Neither is
+  fitted; the harness still builds the splits so a trained model plugs in unchanged.
+- **Splits:** expanding walk-forward by calendar month (UTC). Test month m = rows with t in m;
+  train = rows with t < start(m) - 1 day. The 1-day embargo covers the longest trailing input
+  (24 h realized vol). The first month (2025-11) is never tested; test months 2025-12 to 2026-12.
+- **Errors, prediction minus market:** vol points (sigma_hat - sigma) x 100; coin, Black-76 price
+  at sigma_hat with our F, T, K (r = 0) divided by F, minus the trade price; USD = coin error x F.
+  MAE, median absolute error and mean error (bias).
+- **Common rows only:** models are compared on test rows where every model has a prediction.
+  Coverage per model is reported separately.
+
+**Coverage** (share of 3,749,566 test rows with a prediction):
+
+| | flat_atm | trailing_smile | both (compared) |
+|---|---|---|---|
+| BTC | 80.5% | 86.6% | 75.0% (1,984,309 rows) |
+| ETH | 56.8% | 72.8% | 51.3% (566,720 rows) |
+
+**Overall, on the 2,551,029 common rows:**
+
+| model | MAE (vp) | median abs (vp) | bias (vp) | MAE (1e-4 coin) | median abs (1e-4 coin) | BTC MAE (USD) | ETH MAE (USD) |
+|---|---|---|---|---|---|---|---|
+| flat_atm | 6.69 | 2.71 | -4.47 | 17.6 | 9.3 | 128.0 | 2.84 |
+| trailing_smile | 1.57 | 0.76 | -0.19 | 5.8 | 2.8 | 40.8 | 1.09 |
+
+By currency (vp, MAE / median abs): BTC flat 6.68 / 2.75, smile 1.53 / 0.73; ETH flat 6.73 / 2.54,
+smile 1.71 / 0.87. USD errors are only comparable within a currency (BTC is about 30 times ETH in
+price).
+
+**By moneyness** (k / sqrt(T); MAE in vol points, flat -> smile):
+
+| bucket | BTC | ETH |
+|---|---|---|
+| <= -1.0 | 36.4 -> 3.81 | 31.2 -> 3.50 |
+| -1.0 to -0.5 | 11.5 -> 1.81 | 9.22 -> 1.74 |
+| -0.5 to -0.2 | 3.98 -> 1.19 | 3.21 -> 1.35 |
+| -0.2 to 0.2 | 1.40 -> 1.01 | 1.46 -> 1.33 |
+| 0.2 to 0.5 | 2.76 -> 1.10 | 2.25 -> 1.24 |
+| 0.5 to 1.0 | 4.02 -> 1.59 | 3.53 -> 1.47 |
+| > 1.0 | 17.8 -> 3.35 | 15.6 -> 2.99 |
+
+**By expiry** (MAE in vol points, flat -> smile; MAE in 1e-4 coin for the smile):
+
+| T (days) | BTC vp | BTC smile coin | ETH vp | ETH smile coin |
+|---|---|---|---|---|
+| 1 to 7 | 8.08 -> 2.12 | 4.0 | 7.81 -> 2.19 | 4.1 |
+| 7 to 30 | 6.15 -> 1.42 | 6.5 | 5.63 -> 1.23 | 5.8 |
+| 30 to 90 | 5.87 -> 0.99 | 7.7 | 4.84 -> 0.81 | 6.7 |
+| over 90 | 4.31 -> 0.65 | 9.8 | 3.67 -> 0.66 | 11.4 |
+
+**By test month** (both currencies; smile MAE in vol points): 2025-12 1.16, 2026-01 0.99, 02 2.36,
+03 1.36, 04 1.05, 05 0.97, 06 1.55, 07 0.89, 08 1.56, 09 1.27, 10 1.31, 11 2.06, 12 5.16. The
+flat baseline is worse than the smile in every month.
+
+**What the results show.**
+- **The trailing smile beats the flat baseline in every currency, moneyness bucket, expiry bucket
+  and month,** by 4.3x in MAE overall. Expected, since the flat baseline's error contains the
+  whole smile (its bias is -4.5 vp: wing IVs sit above ATM, and the wings dominate its MAE).
+- **Near the money the two are close** (BTC 1.40 vs 1.01, ETH 1.46 vs 1.33 MAE). That is the bucket
+  where any model gains least, and the most traded one.
+- **In vol points the smile is worst at short expiries; in price it is the opposite.** Short-dated
+  vega is small, so a given price error is many vol points. Errors in the long expiries are under
+  0.7 vp but about 10e-4 coin. A model ranked on vol points and one ranked on price can disagree.
+- **The smile is unbiased overall (-0.19 vp) but low in the put wing beyond k / sqrt(T) = -0.5
+  and the call wing beyond 1.0** (-1.0 to -1.8 vp; the 0.5 to 1.0 call bucket is near 0): a
+  parabola fitted over a 1 h pool is too flat for the far-wing curvature.
+- **December 2026 (1st to 9th) is the worst month, 5.16 vp,** and the reason is in the data, not
+  the pipeline. 3 to 5 December was a volatility event: daily median 24 h realized vol went from
+  52 to 238, median ATM IV from 46 to 102, and the trade count was 3 to 6 times normal. Data
+  quality held (median gap between our IV and Deribit's 0.10 to 0.15 vp, perpetual price age
+  p99 at most 5 s). The daily smile MAE was 3.7, 7.9 and 6.9 vp on those days; a 1 h trailing fit
+  lags a surface that moves that fast. 2026-11-21 shows the same on a smaller scale (5.0 vp).
+- **The error floor is unknown.** A trade's price includes the spread, and there are no
+  historical quotes to measure it, so part of the smile's 0.76 vp median error (2.8e-4 coin) is
+  bid/ask bounce no model can remove.
+
+**Bar for a neural network:** beat `trailing_smile` on the common rows: MAE 1.57 vp, median
+0.76 vp, 5.8e-4 coin, and show where (by bucket and month), not only overall.
+
 ## Weak points (as an interviewer would see them)
-- **The baseline is ATM-only, so the target is mostly the smile shape,** which k and RR25 can
-  largely explain without a neural network. A model that beats "baseline + a smile fit" would be
-  the real test. A stronger baseline (a trailing per-expiry smile fit, or SVI from the quotes where
-  they exist) would make the target a correction rather than the smile itself. Not done here.
+- **The flat-ATM target is mostly the smile shape.** Step 2 makes this concrete: a trailing
+  parabola removes 76% of the flat baseline's MAE. A neural network should be judged against the
+  trailing smile, and the smile residual (`smile_resid`) is the more honest target for a
+  "correction" model. Which target to train on is a Phase 2 step 3 decision.
 - **Trade prices carry the bid/ask spread.** Taker direction captures its sign, not its size.
 - **The OTM filter uses our own F,** so near the money a forward error can move a trade across
   the ATM line (a 2 bps error moves k by 0.0002).

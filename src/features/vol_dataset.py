@@ -18,7 +18,7 @@ import pandas as pd
 
 from src.features.forward import MS_PER_YEAR, asof, bar_series, forward
 from src.pricing import black76
-from src.pricing.implied_vol import implied_vol_coin
+from src.pricing.implied_vol import SIGMA_HI, SIGMA_LO, implied_vol_coin
 
 # ---- Fixed parameters (chosen before computing any target; reasons in docs/phase2_dataset.md) ----
 MIN_T_DAYS = 1.0
@@ -31,6 +31,9 @@ RR_MIN_EACH_SIDE = 2               # >= 2 trades with |delta| < 0.25 and >= 2 wi
 RV_STEP_MS = 300_000               # realized vol: 5-minute log returns of the perpetual
 RV_N_RETURNS = 288                 # over the 24 h ending at the last 5-minute mark <= t
 LOOKBACK_BARS_MS = 2 * 86_400_000  # bars needed before a chunk (24 h RV + stale prices)
+SMILE_WINDOW_MS = 3_600_000        # smile benchmark: trades in [t - 1 h, t), all moneyness
+SMILE_MIN_N = 8                    # >= 8 pool trades for the quadratic fit
+SMILE_MAX_COND = 1e10              # normal-equations condition number limit
 
 TRADES_SQL = """
 SELECT t.trade_id, t.exchange_ts_ms AS t, t.price, t.amount, t.direction, t.index_price,
@@ -168,15 +171,85 @@ def trailing_fit(t_query: np.ndarray, t_pool: np.ndarray, x_pool: np.ndarray, y_
     return a, n.astype(np.int64)
 
 
+def _sparse_table(x: np.ndarray, op) -> list[np.ndarray]:
+    """Levels of a sparse table: level j holds op over x[i : i + 2^j]."""
+    levels = [x]
+    j = 1
+    while (1 << j) <= len(x):
+        prev = levels[-1]
+        h = 1 << (j - 1)
+        levels.append(op(prev[:-h], prev[h:]))
+        j += 1
+    return levels
+
+
+def _range_op(levels: list[np.ndarray], op, lo: np.ndarray, hi: np.ndarray, fill: float) -> np.ndarray:
+    """op over x[lo:hi] per query (hi exclusive); fill where the range is empty."""
+    n = hi - lo
+    out = np.full(len(lo), fill)
+    ok = n > 0
+    if not ok.any():
+        return out
+    j = np.floor(np.log2(np.where(ok, n, 1))).astype(int)
+    for jj in np.unique(j[ok]):
+        m = ok & (j == jj)
+        lv = levels[jj]
+        out[m] = op(lv[lo[m]], lv[hi[m] - (1 << jj)])
+    return out
+
+
+def trailing_quadfit(t_query: np.ndarray, x_query: np.ndarray, t_pool: np.ndarray,
+                     x_pool: np.ndarray, y_pool: np.ndarray, window_ms: int, min_n: int,
+                     max_cond: float = SMILE_MAX_COND) -> tuple[np.ndarray, np.ndarray]:
+    """Least-squares y = c0 + c1 x + c2 x^2 on pool points with t_pool in [t - window, t), at x_query.
+
+    Math: normal equations A c = r with A_ij = sum x^(i+j), r_i = sum y x^i (i, j = 0..2), the
+    window sums from cumulative sums (left edge inclusive, t excluded: strictly before t).
+    NaN unless n >= min_n, cond(A) < max_cond, and min x <= x_query <= max x over the window
+    (interpolation only; a quadratic is not extrapolated). t_pool must be sorted.
+    Returns (prediction, n points).
+    """
+    tq = np.asarray(t_query, dtype=np.int64)
+    xq = np.asarray(x_query, float)
+    out = np.full(len(tq), np.nan)
+    if not len(t_pool):
+        return out, np.zeros(len(tq), np.int64)
+    x, y = np.asarray(x_pool, float), np.asarray(y_pool, float)
+    def cs(v):
+        return np.concatenate([[0.0], np.cumsum(v)])
+    P = [cs(x ** p) for p in range(5)]
+    R = [cs(y * x ** p) for p in range(3)]
+    lo = np.searchsorted(t_pool, tq - window_ms, side="left")
+    hi = np.searchsorted(t_pool, tq, side="left")
+    n = (hi - lo).astype(np.int64)
+    xmin = _range_op(_sparse_table(x, np.minimum), np.minimum, lo, hi, np.inf)
+    xmax = _range_op(_sparse_table(x, np.maximum), np.maximum, lo, hi, -np.inf)
+    ok = (n >= min_n) & (xq >= xmin) & (xq <= xmax)
+    if not ok.any():
+        return out, n
+    lo_o, hi_o = lo[ok], hi[ok]
+    m = [P[p][hi_o] - P[p][lo_o] for p in range(5)]
+    A = np.stack([np.stack([m[i + j] for j in range(3)], -1) for i in range(3)], -2)
+    r = np.stack([R[i][hi_o] - R[i][lo_o] for i in range(3)], -1)
+    good = np.linalg.cond(A) < max_cond
+    pred = np.full(len(lo_o), np.nan)
+    if good.any():
+        c = np.linalg.solve(A[good], r[good][..., None])[..., 0]
+        xg = xq[ok][good]
+        pred[good] = c[:, 0] + c[:, 1] * xg + c[:, 2] * xg * xg
+    out[ok] = pred
+    return out, n
+
+
 def add_trailing_features(df: pd.DataFrame, atm_window_ms: int = ATM_WINDOW_MS,
                           atm_min_each_side: int = ATM_MIN_EACH_SIDE) -> pd.DataFrame:
-    """Baseline ATM IV, target and RR25 per expiry from earlier population trades (one currency).
+    """Baseline ATM IV, target, RR25 and smile benchmark per expiry from earlier trades (one currency).
 
     Pool = query rows = population rows (drop_reason == '', or all rows if there is no such
     column). Fits in trailing_fit; parameters at the top of this module.
     """
     df = df.copy()
-    for col in ("baseline_atm_iv", "n_atm", "iv_25c", "iv_25p"):
+    for col in ("baseline_atm_iv", "n_atm", "iv_25c", "iv_25p", "smile_iv", "n_smile"):
         df[col] = np.nan
     pop = df if "drop_reason" not in df else df[df["drop_reason"] == ""]
     pop = pop.sort_values(["expiry_ms", "t"], kind="stable")
@@ -193,15 +266,23 @@ def add_trailing_features(df: pd.DataFrame, atm_window_ms: int = ATM_WINDOW_MS,
             v, _ = trailing_fit(t, t[sel], d[sel], g["iv"].to_numpy()[sel], x0, RR_WINDOW_MS,
                                 RR_MIN_EACH_SIDE)
             df.loc[g.index, col] = v
+        sm, n_sm = trailing_quadfit(t, g["k"].to_numpy(), t, g["k"].to_numpy(), g["iv"].to_numpy(),
+                                    SMILE_WINDOW_MS, SMILE_MIN_N)
+        # A fitted parabola can leave the range of valid vols (29 of 3.1M fits were <= 0); a
+        # prediction outside the IV solver's bracket [SIGMA_LO, SIGMA_HI] is treated as none.
+        sm = np.where((sm >= SIGMA_LO) & (sm <= SIGMA_HI), sm, np.nan)
+        df.loc[g.index, "smile_iv"], df.loc[g.index, "n_smile"] = sm, n_sm
     df["rr25"] = df["iv_25c"] - df["iv_25p"]
     df["target"] = df["iv"] - df["baseline_atm_iv"]
+    df["smile_resid"] = df["iv"] - df["smile_iv"]
     return df
 
 
 FEATURES = ["k", "T", "baseline_atm_iv", "rv_24h", "rr25", "direction_sign"]
 OUT_COLS = (["trade_id", "currency", "instrument_name", "t", "expiry_ms", "K", "is_call", "price",
              "amount", "F", "forward_method", "basis_age_ms", "perp_age_ms", "index_price", "iv",
-             "delta", "n_atm", "iv_25c", "iv_25p", "deribit_iv", "target"] + FEATURES)
+             "delta", "n_atm", "iv_25c", "iv_25p", "deribit_iv", "target", "smile_iv", "n_smile",
+             "smile_resid"] + FEATURES)
 
 
 def build_chunk(trades: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:

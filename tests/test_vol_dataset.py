@@ -15,7 +15,7 @@ from src.pricing import black76
 
 H = 3_600_000
 COMPARE = ["F", "T", "k", "iv", "delta", "baseline_atm_iv", "n_atm", "rv_24h", "iv_25c", "iv_25p",
-           "rr25", "direction_sign", "target"]
+           "rr25", "direction_sign", "target", "smile_iv", "n_smile", "smile_resid"]
 
 
 # ---- trailing_fit and realized_vol against naive versions ----
@@ -58,6 +58,38 @@ def test_trailing_fit_requires_both_sides():
     a, _ = vd.trailing_fit(np.array([10]), tp, np.array([-1.0, 0.5, 0.6, 0.7]),
                            np.ones(4), 0.0, 100, 2)
     assert np.isnan(a[0])
+
+
+def naive_quad(tq, xq, tp, x, y, window, min_n):
+    out = []
+    for t, x0 in zip(tq, xq):
+        m = (tp >= t - window) & (tp < t)
+        if m.sum() < min_n or not (x[m].min() <= x0 <= x[m].max()):
+            out.append(np.nan)
+            continue
+        out.append(np.polyval(np.polyfit(x[m], y[m], 2), x0))
+    return np.array(out)
+
+
+def test_trailing_quadfit_matches_naive_and_does_not_extrapolate():
+    rng = np.random.default_rng(5)
+    tp = np.sort(rng.integers(0, 10 * H, 600))
+    x = rng.normal(0, 0.3, 600)
+    y = 0.5 - 0.2 * x + 0.6 * x * x + rng.normal(0, 0.01, 600)
+    idx = np.arange(0, 600, 5)
+    tq, xq = tp[idx], x[idx]
+    got, n = vd.trailing_quadfit(tq, xq, tp, x, y, H, 8)
+    want = naive_quad(tq, xq, tp, x, y, H, 8)
+    np.testing.assert_allclose(got, want, rtol=1e-7, atol=1e-9, equal_nan=True)
+    assert np.isfinite(got).mean() > 0.3
+    # Outside the window's k range: NaN, even with plenty of points.
+    far, _ = vd.trailing_quadfit(tq[-1:], np.array([9.0]), tp, x, y, H, 8)
+    assert np.isnan(far[0])
+    # Strictly before t: an extreme pool point exactly at t does not move the fit.
+    y2 = y.copy()
+    y2[idx[-1]] = 99.0
+    a, _ = vd.trailing_quadfit(tq[-1:], xq[-1:], tp, x, y2, H, 8)
+    assert a[0] == got[-1] or (np.isnan(a[0]) and np.isnan(got[-1]))
 
 
 def test_realized_vol_matches_naive():
@@ -133,6 +165,7 @@ def test_no_lookahead_synthetic():
     ok = full[full["drop_reason"] == ""]
     assert ok["baseline_atm_iv"].notna().mean() > 0.5 and ok["rr25"].notna().any()
     assert set(ok["forward_method"]) >= {"own", "interp"}
+    assert ok["smile_iv"].notna().mean() > 0.3
     rng = np.random.default_rng(0)
     sample = list(rng.choice(ok["trade_id"], 25, replace=False)) + list(full["trade_id"].tail(3))
     assert_no_lookahead(trades, bars, sample)
@@ -173,5 +206,6 @@ def test_own_trade_never_enters_its_baseline():
         if alt.loc[tid, "drop_reason"] != "":
             continue
         assert alt.loc[tid, "iv"] != full.loc[tid, "iv"]
-        np.testing.assert_array_equal(alt.loc[tid, ["baseline_atm_iv", "rr25"]].to_numpy(float),
-                                      full.loc[tid, ["baseline_atm_iv", "rr25"]].to_numpy(float))
+        cols = ["baseline_atm_iv", "rr25", "smile_iv"]
+        np.testing.assert_array_equal(alt.loc[tid, cols].to_numpy(float),
+                                      full.loc[tid, cols].to_numpy(float))
