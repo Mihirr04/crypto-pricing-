@@ -134,3 +134,44 @@ def test_butterfly_tick_tolerance():
     g["mid"] = [0.12, 0.004, 0.003]                                   # ticks 0.0005, 0.0001, 0.0001
     t = sf.butterfly_triplets(g).iloc[0]
     assert t["tol_tick"] == pytest.approx(0.5 * 100.0 * (2 / 3 * 0.0005 + 0.0001 + 1 / 3 * 0.0001))
+
+
+def test_monotonicity_known_value_and_tick():
+    g = one_expiry(lambda k: 0.5)
+    g = g[g["K"].isin([90.0, 120.0])].copy()
+    g["mid"] = [0.12, 0.003]                                          # ticks 0.0005, 0.0001
+    t = sf.monotonicity_pairs(g).iloc[0]
+    T = 30 / 365
+    c90, c120 = (black76.price(100.0, K, T, 0.5, True) for K in (90.0, 120.0))
+    assert t["v_mid"] == pytest.approx(c90 - c120) and t["v_mid"] > 0
+    assert t["v_exec"] == pytest.approx(black76.price(100.0, 90.0, T, 0.51, True)
+                                        - black76.price(100.0, 120.0, T, 0.49, True))
+    assert t["tol_tick"] == pytest.approx(0.5 * 100.0 * (0.0005 + 0.0001))
+
+
+@pytest.mark.parametrize("sigma_fn", [lambda k: 0.5, lambda k: 0.5 - 0.2 * k + 0.8 * k * k])
+def test_monotonicity_no_violation_for_smooth_smiles(sigma_fn):
+    t = sf.monotonicity_pairs(one_expiry(sigma_fn))
+    assert len(t) == 40 and (t["v_mid"] > 0).all() and (t["v_exec"] > 0).all()
+
+
+def test_monotonicity_jump_detected_and_classified():
+    # A far OTM call (k = ln 1.5) quoted 60 vol above its neighbour is worth more than the call one
+    # strike lower: C(150) > C(147.5).
+    jump = lambda width: one_expiry(lambda k: 0.5 + (0.6 if abs(k - np.log(1.5)) < 1e-9 else 0.0),
+                                    width=width)
+    t = sf.monotonicity_pairs(jump(0.01))
+    bad = t[t["v_mid"] < 0]
+    assert list(bad["K2"]) == [150.0] and (bad["v_exec"] < 0).all()
+    t_wide = sf.monotonicity_pairs(jump(0.40))
+    assert (t_wide.loc[t_wide["K2"] == 150.0, "v_mid"] < 0).all()
+    assert (t_wide["v_exec"] >= 0).all()           # same mid violation, inside a wide market
+
+
+def test_monotonicity_nan_and_short_input():
+    g = one_expiry(lambda k: 0.5)
+    g.loc[g["K"] == 62.5, "bid_iv"] = np.nan                         # K2 of the first pair
+    t = sf.monotonicity_pairs(g)
+    assert np.isnan(t.iloc[0]["v_exec"]) and np.isfinite(t.iloc[1:]["v_exec"]).all()
+    assert np.isnan(t.iloc[0]["tol_tick"])                           # no coin mid column
+    assert sf.monotonicity_pairs(g.head(1)).empty

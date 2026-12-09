@@ -128,6 +128,28 @@ def calendar_violations(grid: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=cols)
 
 
+def strike_call_prices(snap_expiry: pd.DataFrame, r: float = 0.0) -> dict:
+    """Call prices on the cleaned strike grid of one snapshot and one expiry, for the strike checks.
+
+    Assumptions: USD per coin, Black-76 at one forward per (snapshot, expiry), F = median
+    underlying_price (rows differ by < 3 bps; a no-arbitrage check needs one payoff curve),
+    T = median T, discount rate r (0 here). Put rows become calls at the same IV (put-call parity).
+    Bid/ask prices come from bid_iv/ask_iv (Black-76 is increasing in sigma); NaN IV gives NaN.
+    tick: quote tick (coin) at each row's coin mid, NaN if the 'mid' column is absent.
+    Returns dict with K (sorted, unique), c_mid, c_bid, c_ask, tick (arrays), F, T (floats).
+    """
+    g = snap_expiry.sort_values("K").drop_duplicates("K")
+    F, T = float(g["F"].median()), float(g["T"].median())
+    K = g["K"].to_numpy(dtype=float)
+    out = {"K": K, "F": F, "T": T}
+    for side in ("mid", "bid", "ask"):
+        out[f"c_{side}"] = np.atleast_1d(np.asarray(
+            black76.price(F, K, T, g[f"{side}_iv"].to_numpy(dtype=float), True, r)))
+    out["tick"] = (tick_coin(g["mid"].to_numpy(dtype=float)) if "mid" in g
+                   else np.full(K.shape, np.nan))
+    return out
+
+
 def butterfly_triplets(snap_expiry: pd.DataFrame, r: float = 0.0) -> pd.DataFrame:
     """Strike-convexity check for one snapshot and one expiry: one row per consecutive strike triplet.
 
@@ -137,34 +159,43 @@ def butterfly_triplets(snap_expiry: pd.DataFrame, r: float = 0.0) -> pd.DataFram
     divided difference times (K2 - K1)(K3 - K2) / (K3 - K1), a positive factor).
     Mid violation: B_mid < 0. Executable at the quotes (before fees): buy wings at the ask, sell the
     body at the bid, B_exec = lambda C1_ask + (1 - lambda) C3_ask - C2_bid < 0.
+    Prices and assumptions: strike_call_prices.
 
-    Assumptions: call prices in USD per coin from Black-76 at one forward per (snapshot, expiry),
-    F = median underlying_price (rows differ by < 3 bps), T = median T, discount rate r (0 here).
-    Put rows become calls at the same IV, which is put-call parity. Bid/ask prices come from
-    bid_iv/ask_iv (Black-76 is increasing in sigma); a NaN IV leaves b_exec NaN.
-
-    Tick tolerance (needs the coin 'mid' column, else NaN): each quote is on the tick grid, so
-    if it is the true price rounded, every mid is within tick/2 of it and B_mid within
-    tol_tick = F (lambda t1 + t2 + (1 - lambda) t3) / 2 USD. A mid violation with
-    |b_mid| <= tol_tick is consistent with rounding alone.
+    Tick tolerance: each quote is on the tick grid, so if it is the true price rounded, every mid
+    is within tick/2 of it and B_mid within tol_tick = F (lambda t1 + t2 + (1 - lambda) t3) / 2 USD.
+    A mid violation with |b_mid| <= tol_tick is consistent with rounding alone.
     """
-    g = snap_expiry.sort_values("K").drop_duplicates("K")
     cols = ["K1", "K2", "K3", "lam", "c1", "c2", "c3", "b_mid", "b_exec", "tol_tick", "F", "T"]
-    if len(g) < 3:
+    if snap_expiry["K"].nunique() < 3:
         return pd.DataFrame(columns=cols)
-    F, T = float(g["F"].median()), float(g["T"].median())
-    K = g["K"].to_numpy(dtype=float)
-    c_mid, c_bid, c_ask = (np.asarray(black76.price(F, K, T, g[c].to_numpy(dtype=float), True, r))
-                           for c in ("mid_iv", "bid_iv", "ask_iv"))
+    p = strike_call_prices(snap_expiry, r)
+    K, c_mid, c_bid, c_ask, t, F = p["K"], p["c_mid"], p["c_bid"], p["c_ask"], p["tick"], p["F"]
     K1, K2, K3 = K[:-2], K[1:-1], K[2:]
     lam = (K3 - K2) / (K3 - K1)
     b_mid = lam * c_mid[:-2] + (1 - lam) * c_mid[2:] - c_mid[1:-1]
     b_exec = lam * c_ask[:-2] + (1 - lam) * c_ask[2:] - c_bid[1:-1]
-    if "mid" in g:
-        t = tick_coin(g["mid"].to_numpy(dtype=float))
-        tol = 0.5 * F * (lam * t[:-2] + t[1:-1] + (1 - lam) * t[2:])
-    else:
-        tol = np.full(lam.shape, np.nan)
+    tol = 0.5 * F * (lam * t[:-2] + t[1:-1] + (1 - lam) * t[2:])
     return pd.DataFrame({"K1": K1, "K2": K2, "K3": K3, "lam": lam, "c1": c_mid[:-2],
                          "c2": c_mid[1:-1], "c3": c_mid[2:], "b_mid": b_mid, "b_exec": b_exec,
-                         "tol_tick": tol, "F": F, "T": T})
+                         "tol_tick": tol, "F": F, "T": p["T"]})
+
+
+def monotonicity_pairs(snap_expiry: pd.DataFrame, r: float = 0.0) -> pd.DataFrame:
+    """Call-spread check for one snapshot and one expiry: one row per pair of neighbouring strikes.
+
+    Math: for K1 < K2 the call spread long C(K1), short C(K2) pays
+    (S - K1)+ - (S - K2)+ >= 0 at expiry, so V = C1 - C2 >= 0: call prices are non-increasing in K.
+    Mid violation: V_mid < 0. Executable at the quotes (before fees): buy K1 at the ask, sell K2
+    at the bid, V_exec = C1_ask - C2_bid < 0. Beyond tick: V_mid < -tol_tick with
+    tol_tick = F (t1 + t2) / 2 (each mid within tick/2 of a rounded true price).
+    Only this upper bound on dC/dK is checked; the lower bound C1 - C2 <= D (K2 - K1) is not.
+    Prices and assumptions: strike_call_prices.
+    """
+    cols = ["K1", "K2", "c1", "c2", "v_mid", "v_exec", "tol_tick", "F", "T"]
+    if snap_expiry["K"].nunique() < 2:
+        return pd.DataFrame(columns=cols)
+    p = strike_call_prices(snap_expiry, r)
+    K, c_mid, c_bid, c_ask, t, F = p["K"], p["c_mid"], p["c_bid"], p["c_ask"], p["tick"], p["F"]
+    return pd.DataFrame({"K1": K[:-1], "K2": K[1:], "c1": c_mid[:-1], "c2": c_mid[1:],
+                         "v_mid": c_mid[:-1] - c_mid[1:], "v_exec": c_ask[:-1] - c_bid[1:],
+                         "tol_tick": 0.5 * F * (t[:-1] + t[1:]), "F": F, "T": p["T"]})
