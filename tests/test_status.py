@@ -25,9 +25,8 @@ class FakeConn:
 
 
 def _line(monkeypatch, now, first, rows):
-    monkeypatch.setattr(st, "get_conninfo", lambda: "")
     monkeypatch.setattr(st.psycopg, "connect", lambda *a, **k: FakeConn(first, rows))
-    return st.status_line(now)
+    return st.status_line(now, "")
 
 
 def test_status_line_healthy(monkeypatch) -> None:
@@ -50,3 +49,27 @@ def test_main_hides_connection_error_message(monkeypatch, capsys) -> None:
     assert st.main(["--hook"]) == 0
     out = capsys.readouterr().out
     assert "WARNING" in out and "secret" not in out and "RuntimeError" in out
+
+
+def test_main_shows_redacted_reason(monkeypatch, capsys) -> None:
+    ci = "postgresql://postgres:s3cr3t@localhost:5432/deribi"
+    def fail(*a, **k):
+        raise st.psycopg.OperationalError(
+            'connection to server at "::1" failed: FATAL:  database "deribi" does not exist '
+            "(password s3cr3t)\nMultiple connection attempts failed.")
+    monkeypatch.setattr(st, "get_conninfo", lambda: ci)
+    monkeypatch.setattr(st.psycopg, "connect", fail)
+    st.main([])
+    out = capsys.readouterr().out
+    assert 'OperationalError: connection to server at "::1" failed' in out
+    assert 'database "deribi" does not exist' in out
+    assert "s3cr3t" not in out and "Multiple" not in out
+
+
+def test_redact_masks_password_and_url_credentials() -> None:
+    ci = "postgresql://u:pw123@h/db"
+    assert st.redact("bad pw123 here", ci) == "bad *** here"
+    assert st.redact("see postgresql://a:zzz@h/db", None) == "see postgresql://a:***@h/db"
+    assert st.redact("line1\nline2", ci) == "line1"
+    assert len(st.redact("x" * 500, ci)) == st.MAX_ERR_CHARS
+    assert st.redact("", ci) == ""

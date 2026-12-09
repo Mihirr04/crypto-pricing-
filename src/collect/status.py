@@ -9,16 +9,34 @@ missed in the last 24 h. Prints a WARNING line if either age exceeds MAX_AGE_MIN
 cannot be reached. Same slot definitions as src/collect/health.py, but no alert and no log file.
 
 Read-only: one read-only transaction, two SELECTs; connect timeout 2 s. Connection errors are
-reported by exception type only, because their message can contain parts of DATABASE_URL.
-Always exits 0, so a hook never blocks the session.
+reported as exception type plus the first line of the message, with the password and any
+URL credentials masked (see redact). Always exits 0, so a hook never blocks the session.
 """
 import json
+import re
 import sys
 import time
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 from src.db.connection import get_conninfo
+
+MAX_ERR_CHARS = 200
+_URL_CREDS = re.compile(r"(\w+://[^:/@\s]*):[^@\s]*@")  # scheme://user:password@ -> scheme://user:***@
+
+
+def redact(msg: str, conninfo: str | None) -> str:
+    """First line of msg, at most MAX_ERR_CHARS, with the conninfo password and URL passwords masked."""
+    try:
+        password = conninfo_to_dict(conninfo).get("password") if conninfo else None
+    except Exception:  # unparsable conninfo: fall back to the URL pattern only
+        password = None
+    if password:
+        msg = msg.replace(password, "***")
+    msg = _URL_CREDS.sub(r"\1:***@", msg)
+    first = msg.strip().splitlines()[0] if msg.strip() else ""
+    return first[:MAX_ERR_CHARS]
 
 SLOT_MS = 300_000  # 5-minute grid, as src.collect.collector.SLOT_MS (not imported: keeps startup fast)
 WINDOW_MS = 86_400_000
@@ -33,9 +51,9 @@ def due_slots(lo_ms: int, now: int) -> int:
     return 0 if last < first else (last - first) // SLOT_MS + 1
 
 
-def status_line(now: int) -> tuple[bool, str]:
+def status_line(now: int, conninfo: str) -> tuple[bool, str]:
     """Return (healthy, line)."""
-    with psycopg.connect(get_conninfo(), connect_timeout=2,
+    with psycopg.connect(conninfo, connect_timeout=2,
                          options="-c default_transaction_read_only=on") as conn:
         first = conn.execute("SELECT min(scheduled_ts_ms) FROM collector_runs WHERE job = 'quotes'").fetchone()[0]
         lo = max(now - WINDOW_MS, first if first is not None else now)
@@ -61,10 +79,13 @@ def status_line(now: int) -> tuple[bool, str]:
 
 def main(argv: list[str] | None = None) -> int:
     hook = "--hook" in (sys.argv[1:] if argv is None else argv)
+    conninfo = None
     try:
-        _, line = status_line(int(time.time() * 1000))
-    except Exception as exc:  # message may contain DATABASE_URL parts: report the type only
-        line = f"WARNING: collector status unavailable, database unreachable ({type(exc).__name__})"
+        conninfo = get_conninfo()
+        _, line = status_line(int(time.time() * 1000), conninfo)
+    except Exception as exc:  # message may contain DATABASE_URL parts: masked by redact
+        line = ("WARNING: collector status unavailable, database unreachable "
+                f"({type(exc).__name__}: {redact(str(exc), conninfo)})")
     if hook:
         print(json.dumps({"systemMessage": line,
                           "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": line}}))
