@@ -84,6 +84,94 @@ F / index - 1 that day: median 8.9 bps, range -8.3 to 250 bps.
   used for the mark. Test: repeat the check on `source = 'ticker'` rows (one instrument, one
   consistent snapshot), which do not exist in the data yet. Until tested, treat about 5e-5 coin
   (about 1 to 2 bps of mark at the median) as the noise floor of mark_price versus our model.
+- **Supporting evidence (2026-12-09):** solving our IV from mark_price, 251 of 16,668 quotes were
+  `below_intrinsic`: Deribit's mark is below intrinsic computed with the row's own F. They are
+  short-dated (median 8 hours to expiry) and the shortfall is a median 6.6e-5 coin, the same size
+  as the deep ITM residual. This fits mark_price having been computed with a slightly different F.
+  Still not a test of the hypothesis.
+
+## Implied vol solver validation (2026-12-09)
+`python -m scripts.check_implied_vol --date 2026-12-09`, table in
+`results/implied_vol_check_2026-12-09.csv`. Our IV from mark_price vs Deribit's mark_iv,
+16,668 quotes, 16,417 solved (`ok`), 251 `below_intrinsic`:
+
+| \|delta\| | n | median abs err (vol pts) | p99 abs err (vol pts) |
+|---|---|---|---|
+| all | 16,668 | 0.025 | 26.1 |
+| 0 to 0.05 | 3,279 | 0.009 | 0.53 |
+| 0.05 to 0.25 | 3,022 | 0.006 | 0.32 |
+| 0.25 to 0.75 | 4,066 | 0.013 | 0.60 |
+| 0.75 to 0.95 | 3,021 | 0.056 | 2.7 |
+| 0.95 to 1 | 3,280 | 0.86 | 63.5 |
+
+Median signed error is ~0 in every bucket (no bias). The solver itself is verified by round trip
+to 1e-8 (tests/test_implied_vol.py).
+
+**Finding 1: deep ITM IV is ill-conditioned, not a solver error.** Vega is near zero for
+|delta| > 0.95, so the ~5e-5 coin residual above becomes tens of vol points (worst ~125).
+**Finding 2:** the 251 `below_intrinsic` rows (see the residual note above).
+
+**Rule for all IV-based work: OTM quotes only** (puts for K < F, calls for K >= F). The OTM option
+at each strike carries the same information as the ITM one (parity) but its price is all time
+value, so this removes the deep ITM conditioning problem while keeping every strike.
+
+## Quote cleaning filters (src/clean/filters.py)
+Fixed 2026-12-09 before running on data. Applied in this order; the waterfall counts each row
+against the first filter it fails.
+
+1. **quotes_valid:** bid and ask present, bid > 0, bid < ask. A one-sided or crossed/locked book
+   has no usable mid.
+2. **min_expiry: T >= 1.0 day.** Below a day vega is near zero, IV is dominated by the mark/forward
+   noise found above (the 251 below-intrinsic marks had median 8 h to expiry), and settlement is a
+   30-minute index TWAP, not the forward.
+3. **otm:** puts with K < F, calls with K >= F (rule above).
+4. **moneyness: |ln(K/F)| / sqrt(T) <= 1.5** (T in years). Scaling by sqrt(T) makes the band a
+   number of standard deviations: 1.5 is about 3 sd at 50 vol, so 1-day options keep about
+   +-8% around F and 1-year options about K/F in [0.22, 4.5]. Further out, quotes are mostly
+   minimum-tick placeholders.
+5. **rel_spread: (ask - bid) / mid <= 0.5,** i.e. bid >= 0.6 * ask. Wider than that, the mid is
+   not an informative price.
+6. **parity: |(C_mid - P_mid) - (F - K)/F| <= (spread_C + spread_P) / 2,** coin units, r_coin = 0,
+   for strikes where both call and put have valid two-sided quotes. Exceeding this is exactly an
+   arbitrage executable at the quotes (before fees and the future's spread), so one side is
+   stale; both rows of the strike are dropped. Strikes with only one valid side pass unchecked.
+   Computed on the full snapshot, since it needs the ITM counterpart.
+7. **iv_ok:** `implied_vol_coin` on the mid returns reason `ok`. Bid and ask IVs are also
+   reported but may be NaN (e.g. a bid below intrinsic) without removing the row.
+
+**Waterfall, 2026-12-09 UTC** (22 snapshots, `results/clean_waterfall_2026-12-09.csv`):
+
+| | BTC | ETH |
+|---|---|---|
+| rows in | 11,880 | 8,492 |
+| quotes_valid | -590 | -464 |
+| min_expiry | -441 | -514 |
+| otm | -5,654 | -3,916 |
+| moneyness | -1,287 | -991 |
+| rel_spread | 0 | 0 |
+| parity | 0 | 0 |
+| iv_ok | 0 | 0 |
+| rows out | 3,908 | 2,607 |
+
+About 296 clean rows per snapshot (median). Mid IV vs mark IV on clean rows: median -0.02 vol
+pts, median abs 0.09, p99 abs 1.3.
+
+- **rel_spread and parity removed nothing; checked, not a bug.** Spreads above 0.5 exist (3.5%
+  of valid rows) but only in far wings the moneyness band already removed; before the spread
+  filter the widest surviving spread is 0.29. Over 9,132 call/put pairs the largest
+  |dev| / tol is 0.65 (median 0.09): Deribit's book is parity-consistent at the quotes. Both
+  filters stay as guards; they may bind on other days.
+- **Within one snapshot, F is not constant per expiry.** Every (snapshot, expiry) has more than
+  one distinct `underlying_price` across its instruments: range median 0.27 bps, p90 1.4 bps,
+  max 2.8 bps, with exchange timestamps 12 to 36 ms apart. So each book_summary row is stamped at
+  its own instant, and F moves between rows. This is direct evidence for the snapshot-timing
+  hypothesis above (and of the right size for the deep ITM residual), though it still does not
+  show that mark_price and underlying_price within one row are out of step. Consequence: always
+  use each row's own F; for parity the pair's two Fs are averaged.
+
+Greeks in the clean table are Black-76 USD Greeks of F * V_coin at mid IV. **Caveat:** that is
+the USD value marked with F, not the true USD value S * V_coin; for hedging a coin-settled option
+in Phase 4 the delta needs the inverse-option correction.
 
 ## Quote coverage is partial by design (decided 2026-11-30)
 The laptop stays the only live collector; no cloud server (docs/cloud_collector_plan.md is kept as

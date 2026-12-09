@@ -1,0 +1,3 @@
+currency,rows_in,removed_quotes_valid,removed_min_expiry,removed_otm,removed_moneyness,removed_rel_spread,removed_parity,removed_iv_ok,rows_out
+BTC,11880,590,441,5654,1287,0,0,0,3908
+ETH,8492,464,514,3916,991,0,0,0,2607
