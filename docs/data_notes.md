@@ -9,9 +9,10 @@ Evidence for each is in `docs/data_audit.md`.
      `F_T(t) = F_T(t0) * perp(t) / perp(t0)`. Here t0 is the dated future's last trade at or before t,
      and `perp(t)` is the last perpetual price at or before t (same construction as the markout
      forward below, no lookahead).
-   - Open: daily and weekly expiries usually have no dated future (Deribit uses a synthetic
-     underlying, `SYN.<coin>-<expiry>`). Their basis needs a rule, e.g. interpolating basis between
-     the perpetual and the nearest listed futures by time to expiry. Not decided.
+   - Expiries without a usable dated future (Deribit's `SYN.<coin>-<expiry>`, or a future whose
+     last trade is over 1 h old): log-basis ln(F/perp) interpolated linearly in time to expiry
+     between the usable futures, anchored at ln(index/perp) at tau = 0, extended linearly past the
+     longest. Decided 2026-12-09; details and validation in `docs/phase2_dataset.md`.
    - Inversion: Black-76 on the coin price. The option price in USD is `price * F` for Deribit's
      inverse options, with F = underlying_price (verified 2026-12-08, see "Inverse option
      conversion" below).

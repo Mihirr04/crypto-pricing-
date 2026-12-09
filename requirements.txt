@@ -6,5 +6,6 @@ psycopg[binary]
 sqlalchemy
 python-dotenv
 matplotlib
+pyarrow
 pytest
 jupyter
