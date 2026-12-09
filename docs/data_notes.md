@@ -161,6 +161,18 @@ pts, median abs 0.09, p99 abs 1.3.
   filter the widest surviving spread is 0.29. Over 9,132 call/put pairs the largest
   |dev| / tol is 0.65 (median 0.09): Deribit's book is parity-consistent at the quotes. Both
   filters stay as guards; they may bind on other days.
+- **rel_spread sensitivity (threshold stays fixed at 0.5).** Rows of the clean output that a
+  tighter threshold would also remove, 2026-12-09 UTC, 24 snapshots to 00:55 (two more than the
+  waterfall above):
+
+  | threshold | BTC (of 4,263 clean) | ETH (of 2,844 clean) |
+  |---|---|---|
+  | 0.5 (fixed) | 0 | 0 |
+  | 0.3 | 0 | 0 |
+  | 0.2 | 96 (2.3%) | 42 (1.5%) |
+
+  At 0.2, 96 of 96 BTC rows and 41 of 42 ETH rows are wings with |delta| < 0.1. So on this day
+  the choice between 0.2 and 0.5 only changes the far wings, never the body of the smile.
 - **Within one snapshot, F is not constant per expiry.** Every (snapshot, expiry) has more than
   one distinct `underlying_price` across its instruments: range median 0.27 bps, p90 1.4 bps,
   max 2.8 bps, with exchange timestamps 12 to 36 ms apart. So each book_summary row is stamped at
