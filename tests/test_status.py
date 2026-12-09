@@ -1,0 +1,52 @@
+"""src/collect/status.py: slot counting and the WARNING line. No database access."""
+from src.collect import status as st
+
+S = st.SLOT_MS
+
+
+def test_due_slots_counts_only_ended_slots_from_first_grid_point() -> None:
+    assert st.due_slots(0, 3 * S) == 3                 # slots 0, S, 2S ended; 3S has not started
+    assert st.due_slots(1, 3 * S) == 2                 # lo just after 0: first grid point is S
+    assert st.due_slots(0, 3 * S - 1) == 2             # slot 2S still in progress
+    assert st.due_slots(5 * S, 3 * S) == 0
+
+
+class FakeConn:
+    def __init__(self, first, rows):
+        self.results = [[(first,)], rows]
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def execute(self, sql, params=None):
+        rows = self.results.pop(0)
+        class R:
+            def fetchone(self_inner): return rows[0]
+            def fetchall(self_inner): return rows
+        return R()
+
+
+def _line(monkeypatch, now, first, rows):
+    monkeypatch.setattr(st, "get_conninfo", lambda: "")
+    monkeypatch.setattr(st.psycopg, "connect", lambda *a, **k: FakeConn(first, rows))
+    return st.status_line(now)
+
+
+def test_status_line_healthy(monkeypatch) -> None:
+    now = 1_000 * 86_400_000
+    ok, line = _line(monkeypatch, now, 0, [("BTC", now - 120_000, 280), ("ETH", now - 60_000, 288)])
+    assert ok and not line.startswith("WARNING")
+    assert "BTC last ok quotes 2.0 min ago, missed 8/288" in line and "ETH" in line
+
+
+def test_status_line_warns_when_stale_or_missing(monkeypatch) -> None:
+    now = 1_000 * 86_400_000
+    ok, line = _line(monkeypatch, now, 0, [("BTC", now - 16 * 60_000, 100)])   # ETH has no ok run
+    assert not ok and line.startswith("WARNING")
+    assert "ETH last ok quotes never, missed 288/288" in line
+
+
+def test_main_hides_connection_error_message(monkeypatch, capsys) -> None:
+    def boom(): raise RuntimeError("postgresql://user:secret@host")
+    monkeypatch.setattr(st, "get_conninfo", boom)
+    assert st.main(["--hook"]) == 0
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "secret" not in out and "RuntimeError" in out

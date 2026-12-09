@@ -156,8 +156,10 @@ rows) are handled by redoing the day up to 3 times on `DeadlockDetected`.
   localhost. The first pass after the fix (22:15 UTC) succeeded.
 - **Detection failed in practice:** the health check also could not connect. It logged ALERT
   and raised a Windows notification every 15 minutes for 8 days, and nothing was done.
-  A local alert is not enough on its own; check `logs/health_*.log` or `python -m src.collect.coverage`
-  at the start of every work session.
+  A local alert is not enough on its own. Since 2026-12-08 a Claude Code SessionStart hook (local
+  `.claude/settings.json`, not committed) runs `python -m src.collect.status --hook` at the start of
+  every session. It prints the age of the last ok quotes run and the missed slots in the last 24 h,
+  and a WARNING line if that age is over 15 minutes or the database is unreachable.
 - **Permanent loss:** option and future quote snapshots and index prices for the whole period,
   about 2,360 five-minute slots per currency. The history API has no quotes, so Phase 4 cannot use
   this stretch (see "Quote coverage is partial by design").
