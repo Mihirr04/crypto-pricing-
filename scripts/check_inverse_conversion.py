@@ -8,8 +8,14 @@ with F = underlying_price (the forward for that expiry). Two candidate divisors:
 For each quote today (UTC) we price at Deribit's own mark_iv, divide by each candidate, and compare
 with mark_price. The divisor with near-zero error is Deribit's convention.
 
+Result (2026-12-08, accepted): the divisor is underlying_price. This is also the arbitrage-free coin
+price when the coin's own rate is ~0: V_coin = e^(-r_coin T) * B76_undiscounted(F) / F
+(derivation in docs/data_notes.md, "Inverse option conversion").
+
 Usage, from the repo root:
-    .venv\\Scripts\\python.exe -m scripts.test_inverse_conversion [--date 2026-12-08]
+    .venv\\Scripts\\python.exe -m scripts.check_inverse_conversion [--date 2026-12-08] [--no-save]
+
+Writes the summary table to results/inverse_conversion_<date>.csv unless --no-save.
 
 Assumptions:
 - T = (expiration_ts_ms - exchange_ts_ms) / (365 * 86400 * 1000), ACT/365, observation time is
@@ -32,7 +38,7 @@ import datetime as dt
 import numpy as np
 import pandas as pd
 
-from src.db.connection import connect
+from src.db.connection import REPO_ROOT, connect
 from src.pricing import black76
 
 MS_PER_YEAR = 365 * 86400 * 1000  # ACT/365
@@ -92,6 +98,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--date", type=dt.date.fromisoformat,
                     default=dt.datetime.now(dt.timezone.utc).date(), help="UTC date, default today")
+    ap.add_argument("--no-save", action="store_true", help="do not write the CSV to results/")
     args = ap.parse_args()
 
     raw = load(args.date)
@@ -104,7 +111,12 @@ def main() -> None:
 
     pd.set_option("display.width", 200)
     pd.set_option("display.float_format", lambda x: f"{x:.3g}")
-    print(summarize(df).to_string(index=False))
+    table = summarize(df)
+    print(table.to_string(index=False))
+    if not args.no_save:
+        out = REPO_ROOT / "results" / f"inverse_conversion_{args.date}.csv"
+        table.to_csv(out, index=False, float_format="%.6g")
+        print(f"saved {out.relative_to(REPO_ROOT)}")
 
     # Sanity context: how far apart are the two divisors?
     gap_bps = (df["underlying_price"] / df["index_price"] - 1) * 1e4

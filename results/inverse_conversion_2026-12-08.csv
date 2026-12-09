@@ -1,0 +1,5 @@
+ccy,divisor,n,med_err_coin,p99_err_coin,med_err_bps_of_mark,n_mark>=0.001,med_err_bps_of_mark_filtered
+BTC,underlying_price,22680,7.08776e-06,0.000447935,1.4283,20450,1.19318
+BTC,index_price,22680,0.000110445,0.0427016,18.6473,20450,19.9025
+ETH,underlying_price,16190,1.35174e-05,0.000537566,2.39896,14414,1.99055
+ETH,index_price,16190,0.000116985,0.0562756,26.7679,14414,25.2206

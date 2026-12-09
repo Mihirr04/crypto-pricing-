@@ -8,7 +8,7 @@ Units and conventions (all functions):
   discount factor D = exp(-r T); the forward F already carries the carry/funding.
 - is_call: bool or bool array. True for calls, False for puts.
 - Prices are USD per 1 coin of underlying (Deribit option contract size is 1 coin).
-  Converting to Deribit's coin quote is a separate step (see scripts/test_inverse_conversion.py).
+  Converting to Deribit's coin quote is a separate step (see scripts/check_inverse_conversion.py).
 
 Every function accepts scalars or NumPy-broadcastable arrays and returns a float or ndarray.
 

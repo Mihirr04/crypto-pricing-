@@ -13,8 +13,8 @@ Evidence for each is in `docs/data_audit.md`.
      underlying, `SYN.<coin>-<expiry>`). Their basis needs a rule, e.g. interpolating basis between
      the perpetual and the nearest listed futures by time to expiry. Not decided.
    - Inversion: Black-76 on the coin price. The option price in USD is `price * F` for Deribit's
-     inverse options. That coin-to-USD step is unverified (CLAUDE.md) and must be tested in Phase 1
-     before this target is trusted.
+     inverse options, with F = underlying_price (verified 2026-12-08, see "Inverse option
+     conversion" below).
    - Deribit's `trades.iv_pct` is a cross-check only. The disagreement (ours minus Deribit's, in vol
      points) is logged as a data-quality metric, by expiry bucket and over time.
    - Trade prices are noisy (a trade at the bid vs at the ask), so taker `direction` is a feature.
@@ -43,6 +43,47 @@ Evidence for each is in `docs/data_audit.md`.
    (`combo_id` set), liquidations (`liquidation` set) and option trades after expiry
    (`exchange_ts_ms > expiration_ts_ms`). They stay in the raw tables; exclusion happens in
    cleaning.
+
+## Inverse option conversion (verified 2026-12-08)
+**Rule:** coin price = Black-76 USD price / F, with F = `underlying_price` and the undiscounted
+Black-76 formula (Deribit's `interest_rate` is 0.0 in every row).
+
+**Why this is the arbitrage-free price, not just a Deribit convention.** A BTC option pays
+`(S_T - K)+ / S_T` coin at expiry, which is exactly `(S_T - K)+` USD. So its USD value today is
+`D_usd * B76(F)`, where `B76` is the undiscounted Black formula, F the USD forward and
+`D_usd = e^(-r_usd T)`. Convert to coin at spot S. Covered interest parity gives
+`F = S * e^((r_usd - r_coin) T)`, so
+
+    V_coin = D_usd * B76(F) / S = e^(-r_coin T) * B76(F) / F
+
+Dividing by F is therefore exact when the coin's own rate r_coin is ~0. Dividing by spot S (the
+index) is wrong by the factor F/S, i.e. by the basis.
+
+**Evidence** (`python -m scripts.check_inverse_conversion --date 2026-12-08`, table in
+`results/inverse_conversion_2026-12-08.csv`). Every quote of the day priced at Deribit's mark_iv,
+divided by each candidate, compared with mark_price:
+
+| ccy | divisor | n | median abs err (coin) | p99 abs err (coin) | median err (bps of mark) |
+|---|---|---|---|---|---|
+| BTC | underlying_price | 22,680 | 7.1e-6 | 4.5e-4 | 1.4 |
+| BTC | index_price | 22,680 | 1.1e-4 | 0.043 | 18.6 |
+| ETH | underlying_price | 16,190 | 1.35e-5 | 5.4e-4 | 2.4 |
+| ETH | index_price | 16,190 | 1.2e-4 | 0.056 | 26.8 |
+
+F / index - 1 that day: median 8.9 bps, range -8.3 to 250 bps.
+
+**Unexplained residual (untested).** The forward divisor is close but not exact:
+- Deep ITM options (|delta| > 0.97, 5,918 rows), which have almost no vega, still miss by a median
+  of about 5e-5 coin (4.6e-5). So the error is not in vol; it looks like a small mismatch in F
+  (deep ITM coin value is about 1 - K/F, so 5e-5 coin is about 0.5 to 1 bp of F).
+- For 0.1 < |delta| < 0.9, the gap in implied vol is 0.012 vol points at the median, 0.13 at p90
+  and 0.62 at p99. Rounding mark_iv to 0.01 vol points explains at most 0.005, and only about 29%
+  of all rows fall within that.
+- **Hypothesis, not tested:** `get_book_summary` does not snapshot `mark_price` and
+  `underlying_price` at the same instant, so the F in the row differs slightly from the F Deribit
+  used for the mark. Test: repeat the check on `source = 'ticker'` rows (one instrument, one
+  consistent snapshot), which do not exist in the data yet. Until tested, treat about 5e-5 coin
+  (about 1 to 2 bps of mark at the median) as the noise floor of mark_price versus our model.
 
 ## Quote coverage is partial by design (decided 2026-11-30)
 The laptop stays the only live collector; no cloud server (docs/cloud_collector_plan.md is kept as
