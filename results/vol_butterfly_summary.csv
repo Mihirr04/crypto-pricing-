@@ -1,0 +1,3 @@
+currency,first_snapshot,last_snapshot,snapshots,triplets,exec_checkable,mid_violations,mid_viol_beyond_tick,exec_violations,snapshots_with_mid_viol
+BTC,2026-11-28 05:55:54.095+00:00,2026-12-09 03:00:34.942+00:00,440,157796,157796,18328,137,1,440
+ETH,2026-11-28 05:55:57.032+00:00,2026-12-09 03:00:36.038+00:00,440,109992,109992,7069,10,0,440

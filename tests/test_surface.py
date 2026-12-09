@@ -76,3 +76,61 @@ def test_calendar_violation_detected_and_classified():
     v2 = sf.calendar_violations(sf.total_variance_grid(make_clean(lambda k, T: vol2[round(T * 365)]),
                                                        np.array([0.0])))
     assert len(v2) == 1 and not bool(v2.iloc[0]["executable"])
+
+
+def one_expiry(sigma_fn, T_days=30, F=100.0, width=0.01):
+    clean = make_clean(lambda k, T: sigma_fn(k), T_days=(T_days,), F=F)
+    clean["mid_iv"] = [sigma_fn(k) for k in clean["log_moneyness"]]
+    clean["bid_iv"], clean["ask_iv"] = clean["mid_iv"] - width, clean["mid_iv"] + width
+    return clean
+
+
+def test_butterfly_known_value_flat_vol():
+    # Hand check against Black-76 for one triplet, uneven spacing (K = 90, 100, 120).
+    g = one_expiry(lambda k: 0.5)
+    g = g[g["K"].isin([90.0, 100.0, 120.0])]
+    t = sf.butterfly_triplets(g).iloc[0]
+    T = 30 / 365
+    c = [black76.price(100.0, K, T, 0.5, True) for K in (90.0, 100.0, 120.0)]
+    assert t["lam"] == pytest.approx(2 / 3)
+    assert t["b_mid"] == pytest.approx(2 / 3 * c[0] + 1 / 3 * c[2] - c[1])
+    assert t["b_mid"] > 0
+
+
+@pytest.mark.parametrize("sigma_fn", [lambda k: 0.5, lambda k: 0.5 - 0.2 * k + 0.8 * k * k])
+def test_butterfly_no_violation_for_smooth_smiles(sigma_fn):
+    t = sf.butterfly_triplets(one_expiry(sigma_fn))
+    assert len(t) == 41 - 2 and (t["b_mid"] > 0).all() and (t["b_exec"] > 0).all()
+
+
+def test_butterfly_spike_detected_and_classified():
+    spike = lambda width: one_expiry(lambda k: 0.5 + (0.15 if abs(k) < 1e-9 else 0.0), width=width)
+    t = sf.butterfly_triplets(spike(0.01))
+    bad = t[t["b_mid"] < 0]
+    assert list(bad["K2"]) == [100.0]              # only the triplet centred on the spike
+    assert (bad["b_exec"] < 0).all()               # 15 vol spike vs 1 vol half-width: executable
+    t_wide = sf.butterfly_triplets(spike(0.30))
+    assert (t_wide.loc[t_wide["K2"] == 100.0, "b_mid"] < 0).all()
+    assert (t_wide["b_exec"] >= 0).all()           # same mid violation, inside a wide market
+
+
+def test_butterfly_nan_ask_gives_nan_exec_and_short_input():
+    g = one_expiry(lambda k: 0.5)
+    g.loc[g["K"] == 60.0, "ask_iv"] = np.nan
+    t = sf.butterfly_triplets(g)
+    assert np.isnan(t.iloc[0]["b_exec"]) and np.isfinite(t.iloc[1:]["b_exec"]).all()
+    assert sf.butterfly_triplets(g.head(2)).empty
+
+
+def test_tick_coin_schedule():
+    np.testing.assert_allclose(sf.tick_coin([0.0001, 0.0049, 0.005, 0.2]),
+                               [0.0001, 0.0001, 0.0005, 0.0005])
+
+
+def test_butterfly_tick_tolerance():
+    g = one_expiry(lambda k: 0.5)
+    g = g[g["K"].isin([90.0, 100.0, 120.0])].copy()
+    assert np.isnan(sf.butterfly_triplets(g).iloc[0]["tol_tick"])   # no coin mid column
+    g["mid"] = [0.12, 0.004, 0.003]                                   # ticks 0.0005, 0.0001, 0.0001
+    t = sf.butterfly_triplets(g).iloc[0]
+    assert t["tol_tick"] == pytest.approx(0.5 * 100.0 * (2 / 3 * 0.0005 + 0.0001 + 1 / 3 * 0.0001))

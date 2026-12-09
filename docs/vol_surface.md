@@ -53,10 +53,68 @@ Files in `results/`: `vol_smile.png`, `vol_atm_term.png`, `vol_rr_bf.png`,
   -0.1 and 289d -0.6, ETH 289d -0.1). A negative BF25 here means the two 25-delta points
   average below the ATM-forward vol, which can happen when the smile is close to linear between
   them and its minimum lies well to the right of k = 0, as it does here. It is not by itself a
-  butterfly arbitrage; strike convexity was not tested in this step.
+  butterfly arbitrage; strike convexity is checked directly below, on every snapshot.
 - **Calendar arbitrage: no violations.** 146 consecutive-expiry pairs checked per currency on the
   k grid; total variance is non-decreasing in T at every grid point. (Executable violations would
   also have been flagged: w_ask(T2) < w_bid(T1).)
+
+## Butterfly (strike convexity) check, all clean snapshots
+
+`python -m scripts.check_butterfly`, function `butterfly_triplets` in `src/pricing/surface.py`.
+Every clean snapshot from 2026-11-28 05:55 to 2026-12-09 03:00 UTC (440 per currency), every
+expiry, every triplet of neighbouring cleaned strikes.
+
+**Method.** Call prices in USD per coin from Black-76 at each strike's mid IV (bid and ask from
+bid and ask IV), at one forward per (snapshot, expiry): the median `underlying_price`, since rows
+of one snapshot differ by up to 2.8 bps (docs/data_notes.md) and convexity must be tested on a
+single payoff curve. r = 0. Put rows enter as the call at the same IV (put-call parity). For
+K1 < K2 < K3 and lambda = (K3 - K2) / (K3 - K1), no-arbitrage requires
+B = lambda C(K1) + (1 - lambda) C(K3) - C(K2) >= 0 (the second divided difference of C in K,
+times a positive factor). Three levels:
+- **Mid violation:** B_mid < 0.
+- **Beyond tick:** B_mid < -tol_tick. Deribit quotes are on a 0.0001 coin tick below 0.005 coin
+  and 0.0005 at or above (observed on every quote of 2026-12-08). If each quote is the true price
+  rounded to the tick, each mid is off by at most tick/2 and B_mid by at most
+  tol_tick = F (lambda t1 + t2 + (1 - lambda) t3) / 2.
+- **Executable:** lambda C1_ask + (1 - lambda) C3_ask - C2_bid < 0: buy the wings at the ask,
+  sell the body at the bid and still receive money. Before fees.
+
+**Result** (`results/vol_butterfly_summary.csv`; beyond-tick and executable rows in
+`results/vol_butterfly_violations.csv`):
+
+| | BTC | ETH |
+|---|---|---|
+| snapshots | 440 | 440 |
+| triplets checked | 157,796 | 109,992 |
+| mid violations | 18,328 (11.6%) | 7,069 (6.4%) |
+| beyond tick rounding | 137 (0.09%) | 10 (0.01%) |
+| executable before fees | 1 (exactly zero at the quotes, see below) | 0 |
+
+- **Mid violations are common but tiny.** Every snapshot has at least one. Median B_mid is
+  -$0.17 per coin (0.16 bps of F); 99.4% are within tick rounding. 94% (BTC) and 92% (ETH) sit in
+  expiries over 30 days, median |k| at the middle strike 0.53. This fits long-dated wings where
+  the true butterfly value between neighbouring strikes is smaller than one tick, so rounding
+  can flip its sign. That reading is consistent with the numbers, not tested further.
+- **Beyond tick: 147, all small multiples of the bound** (median 1.25x, max 6.2x). BTC 137 in 104
+  of 440 snapshots, mostly 26Mar27 (70) and 24Sep27 (42); ETH 10 in 6 snapshots. The largest
+  in dollars is BTC 24Sep27, K = 62k/64k/65k on 2026-11-30 07:10: B_mid = -$64 (10 bps of F),
+  but buying that butterfly at the quotes costs +$180.
+- **No executable butterfly arbitrage.** The one flagged triplet (BTC 25Dec26, K = 78k/80k/82k,
+  2026-11-30 02:40) is exactly zero at the coin quotes: 0.5 x 0.0019 + 0.5 x 0.0011 - 0.0015 = 0.
+  It shows as -$0.0065 only because the check prices all strikes at one F (60,531.02 vs 60,531.66
+  in one row). Any fee makes it a loss.
+- **Conclusion:** the cleaned mid surface is strike-convex up to tick rounding in 99.9% of
+  triplets, and convex at the quotes everywhere. Mid-based fits (SVI, Phase 2) should not treat
+  sub-tick convexity breaks in long-dated wings as signal.
+
+## Future work
+- **SVI fit per expiry** (raw SVI, w(k) = a + b (rho (k - m) + sqrt((k - m)^2 + s^2))), fitted to
+  mid total variance with weights from the bid/ask width, then checked for butterfly
+  (Durrleman's g(k) >= 0) and calendar arbitrage. Not built. The checks in this document are
+  model-free and run on the quotes, so they are the baseline an SVI fit has to match.
+- Call-spread (monotonicity) bounds -1 <= dC/dK <= 0 are not checked systematically. One mid
+  case was seen while reading the worst butterflies (BTC 25Jun27, 2026-11-28 07:10: C(140k) >
+  C(135k) at the mids), inside the bid/ask.
 
 ## Limits of this view
 - Single snapshot; the collector missed many slots on this day, so a time series of these
@@ -64,5 +122,8 @@ Files in `results/`: `vol_smile.png`, `vol_atm_term.png`, `vol_rr_bf.png`,
 - Wings beyond |k| / sqrt(T) = 1.5 are cut by cleaning, so the short-dated smiles cover only
   about +-0.1 in k and the 25-delta points of the 1 to 3 day expiries sit close to that edge.
 - Linear interpolation in k (and in delta) between quoted strikes; no parametric fit (SVI) yet.
-- Butterfly (strike) arbitrage is not checked; calendar is checked only where both expiries are
-  quoted at that k.
+- Calendar is checked on one snapshot, and only where both expiries are quoted at that k. The
+  butterfly check covers all snapshots but only cleaned strikes; strikes removed by cleaning are
+  not tested.
+- Executable checks ignore fees and assume the full size is available at the quote (book
+  summary has no sizes).
