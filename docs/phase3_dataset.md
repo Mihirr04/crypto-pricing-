@@ -575,3 +575,54 @@ the largest has 41 (`results/phase3_v1_sweeps.csv`).
 - **Taker fees are not in the threshold.** A maker earns the effective spread plus or minus fees.
   Deribit's maker rebate and taker fee would shift the break-even; to be added with the Phase 4
   fee schedule.
+
+## Fee-inclusive break-even threshold (fourth round, rule written 2026-12-10 before any label was recomputed)
+
+**Status: post-hoc correction for economic reasons.** It responds to two problems found in the
+third round: thresholds near zero in back-month cells, and fees missing from the break-even. It
+was not chosen from model results (no model had been fitted when it was written). The rule below
+was committed to this file before any label under it was computed.
+
+### Fee schedule (Deribit options, BTC and ETH)
+
+| item | value | source |
+|---|---|---|
+| maker fee | 0.03% of the underlying = 0.0003 coin per contract (1 contract = 1 coin) | Deribit API `public/get_instruments`, field `maker_commission` = 0.0003 on all 41,861 BTC and ETH options seen 2026-11-28 to 2026-12-10 (`instruments` table) |
+| taker fee | 0.0003 coin per contract | same, `taker_commission` = 0.0003 |
+| cap | fee per contract = min(0.0003, 0.125 x option price), maker and taker alike | secondary sources (e.g. [Cryptohead, Deribit review](https://cryptohead.io/deribit-review/): "MIN(0.0003 BTC, 0.125 x option price) x contracts"). Deribit's official fee page ([support.deribit.com](https://support.deribit.com/hc/en-us/articles/25944746248989)) refused automated access (HTTP 403) on 2026-12-10, so the cap is **not verified against the official page** |
+| maker rebate | none for regular accounts (no source mentions one; VIP tiers lower the maker fee) | as above |
+| delivery fee | about 0.015% at expiry (secondary sources) | not relevant to a 60 s markout |
+| tick | 0.0001 coin; 0.0005 coin for prices >= 0.005 coin | `instruments.tick_size`, `tick_size_steps` (`above_price` 0.005), identical for every BTC and ETH option |
+
+Assumptions: the base (non-VIP) fee applies to the maker, which is the largest fee, so it gives
+the lowest threshold and the most toxic labels. The API rates were observed only from 2026-11-28
+and are assumed to hold for the whole sample. Block and combo fees are irrelevant (those trades
+are excluded).
+
+### Rule
+
+Per order (coin per contract), with fold f's table value h_f (vol points):
+- effective half-spread earned by the maker: H = h_f / 100 x vega_coin_w
+- maker fee: fee = min(0.0003, 0.125 x price), price = the order's VWAP
+- tick: tick = 0.0005 if price >= 0.005 else 0.0001
+- **threshold = max(H - fee, tick)**, the maker's break-even markout; in vol points,
+  threshold / vega_coin_w x 100
+- toxic_N = markout_N > threshold
+
+**Reason.** The maker sold (or bought) H away from mid and paid the fee, so against mid at
+t + N their P&L is H - fee - markout: they lose exactly when markout > H - fee. Fees the maker
+pays lower the break-even (with no rebate the formula is H - fee; a rebate would be added). The
+tick floor stops the threshold from going to zero or below. A price move smaller than one tick
+is not a loss the maker can avoid by quoting differently, and a non-positive break-even only
+means the maker's edge did not cover the fee.
+
+**Fold rules** (as before): table from OTM trades in [cutoff - 30 d, cutoff); a cell needs 200
+trades, else the currency x T-bucket median (200 trades), else no threshold, and its orders are
+unlabelled in that fold. A fold is usable if at least 99% of its labelled test orders get a
+threshold. **One rule changes:** the median no longer has to be positive. That requirement
+existed only to avoid zero or negative thresholds, which the tick floor now prevents. This is
+the change that can make 2026-08 usable.
+
+**Approximation.** The fee and tick are evaluated at the order's VWAP. That is exact whenever all
+fills are on the same side of the cap and tick boundaries, which holds for nearly all orders
+(fills of one order differ by at most a few ticks).
