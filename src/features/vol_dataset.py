@@ -200,20 +200,24 @@ def _range_op(levels: list[np.ndarray], op, lo: np.ndarray, hi: np.ndarray, fill
 
 def trailing_quadfit(t_query: np.ndarray, x_query: np.ndarray, t_pool: np.ndarray,
                      x_pool: np.ndarray, y_pool: np.ndarray, window_ms: int, min_n: int,
-                     max_cond: float = SMILE_MAX_COND) -> tuple[np.ndarray, np.ndarray]:
+                     max_cond: float = SMILE_MAX_COND, return_coefs: bool = False):
     """Least-squares y = c0 + c1 x + c2 x^2 on pool points with t_pool in [t - window, t), at x_query.
 
     Math: normal equations A c = r with A_ij = sum x^(i+j), r_i = sum y x^i (i, j = 0..2), the
     window sums from cumulative sums (left edge inclusive, t excluded: strictly before t).
     NaN unless n >= min_n, cond(A) < max_cond, and min x <= x_query <= max x over the window
     (interpolation only; a quadratic is not extrapolated). t_pool must be sorted.
-    Returns (prediction, n points).
+    Returns (prediction, n points), plus the coefficients (c0, c1, c2) as an (n, 3) array if
+    return_coefs (NaN wherever the prediction is NaN).
     """
     tq = np.asarray(t_query, dtype=np.int64)
     xq = np.asarray(x_query, float)
     out = np.full(len(tq), np.nan)
+    coefs = np.full((len(tq), 3), np.nan)
+    def ret(n):
+        return (out, n, coefs) if return_coefs else (out, n)
     if not len(t_pool):
-        return out, np.zeros(len(tq), np.int64)
+        return ret(np.zeros(len(tq), np.int64))
     x, y = np.asarray(x_pool, float), np.asarray(y_pool, float)
     def cs(v):
         return np.concatenate([[0.0], np.cumsum(v)])
@@ -226,19 +230,22 @@ def trailing_quadfit(t_query: np.ndarray, x_query: np.ndarray, t_pool: np.ndarra
     xmax = _range_op(_sparse_table(x, np.maximum), np.maximum, lo, hi, -np.inf)
     ok = (n >= min_n) & (xq >= xmin) & (xq <= xmax)
     if not ok.any():
-        return out, n
+        return ret(n)
     lo_o, hi_o = lo[ok], hi[ok]
     m = [P[p][hi_o] - P[p][lo_o] for p in range(5)]
     A = np.stack([np.stack([m[i + j] for j in range(3)], -1) for i in range(3)], -2)
     r = np.stack([R[i][hi_o] - R[i][lo_o] for i in range(3)], -1)
     good = np.linalg.cond(A) < max_cond
     pred = np.full(len(lo_o), np.nan)
+    cf = np.full((len(lo_o), 3), np.nan)
     if good.any():
         c = np.linalg.solve(A[good], r[good][..., None])[..., 0]
         xg = xq[ok][good]
         pred[good] = c[:, 0] + c[:, 1] * xg + c[:, 2] * xg * xg
+        cf[good] = c
     out[ok] = pred
-    return out, n
+    coefs[ok] = cf
+    return ret(n)
 
 
 def add_trailing_features(df: pd.DataFrame, atm_window_ms: int = ATM_WINDOW_MS,
@@ -249,7 +256,8 @@ def add_trailing_features(df: pd.DataFrame, atm_window_ms: int = ATM_WINDOW_MS,
     column). Fits in trailing_fit; parameters at the top of this module.
     """
     df = df.copy()
-    for col in ("baseline_atm_iv", "n_atm", "iv_25c", "iv_25p", "smile_iv", "n_smile"):
+    for col in ("baseline_atm_iv", "n_atm", "iv_25c", "iv_25p", "smile_iv", "n_smile",
+                "smile_a", "smile_b", "smile_c"):
         df[col] = np.nan
     pop = df if "drop_reason" not in df else df[df["drop_reason"] == ""]
     pop = pop.sort_values(["expiry_ms", "t"], kind="stable")
@@ -266,12 +274,16 @@ def add_trailing_features(df: pd.DataFrame, atm_window_ms: int = ATM_WINDOW_MS,
             v, _ = trailing_fit(t, t[sel], d[sel], g["iv"].to_numpy()[sel], x0, RR_WINDOW_MS,
                                 RR_MIN_EACH_SIDE)
             df.loc[g.index, col] = v
-        sm, n_sm = trailing_quadfit(t, g["k"].to_numpy(), t, g["k"].to_numpy(), g["iv"].to_numpy(),
-                                    SMILE_WINDOW_MS, SMILE_MIN_N)
+        sm, n_sm, cf = trailing_quadfit(t, g["k"].to_numpy(), t, g["k"].to_numpy(),
+                                        g["iv"].to_numpy(), SMILE_WINDOW_MS, SMILE_MIN_N,
+                                        return_coefs=True)
         # A fitted parabola can leave the range of valid vols (29 of 3.1M fits were <= 0); a
         # prediction outside the IV solver's bracket [SIGMA_LO, SIGMA_HI] is treated as none.
-        sm = np.where((sm >= SIGMA_LO) & (sm <= SIGMA_HI), sm, np.nan)
+        valid = (sm >= SIGMA_LO) & (sm <= SIGMA_HI)
+        sm = np.where(valid, sm, np.nan)
+        cf[~valid] = np.nan
         df.loc[g.index, "smile_iv"], df.loc[g.index, "n_smile"] = sm, n_sm
+        df.loc[g.index, ["smile_a", "smile_b", "smile_c"]] = cf
     df["rr25"] = df["iv_25c"] - df["iv_25p"]
     df["target"] = df["iv"] - df["baseline_atm_iv"]
     df["smile_resid"] = df["iv"] - df["smile_iv"]
@@ -282,7 +294,7 @@ FEATURES = ["k", "T", "baseline_atm_iv", "rv_24h", "rr25", "direction_sign"]
 OUT_COLS = (["trade_id", "currency", "instrument_name", "t", "expiry_ms", "K", "is_call", "price",
              "amount", "F", "forward_method", "basis_age_ms", "perp_age_ms", "index_price", "iv",
              "delta", "n_atm", "iv_25c", "iv_25p", "deribit_iv", "target", "smile_iv", "n_smile",
-             "smile_resid"] + FEATURES)
+             "smile_a", "smile_b", "smile_c", "smile_resid"] + FEATURES)
 
 
 def build_chunk(trades: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
@@ -291,7 +303,7 @@ def build_chunk(trades: pd.DataFrame, bars: pd.DataFrame) -> pd.DataFrame:
     return add_trailing_features(stage1(trades, perp, futs))
 
 
-def build(start: dt.date, end: dt.date, chunk_days: int = 7):
+def build(start: dt.date, end: dt.date, chunk_days: int = 7, cutoff_ms: int | None = None):
     """Stage 1 for UTC days [start, end], both currencies. Returns (stage-1 population, waterfall).
 
     stage1 runs per chunk of trades [c0, c1) with bars from c0 - LOOKBACK_BARS_MS (forward and
@@ -303,6 +315,8 @@ def build(start: dt.date, end: dt.date, chunk_days: int = 7):
     day_ms = 86_400_000
     t_start = int(dt.datetime(start.year, start.month, start.day, tzinfo=dt.timezone.utc).timestamp() * 1000)
     t_end = int(dt.datetime(end.year, end.month, end.day, tzinfo=dt.timezone.utc).timestamp() * 1000) + day_ms
+    if cutoff_ms is not None:
+        t_end = min(t_end, cutoff_ms)   # trades arriving during the build are left out consistently
     with connect() as conn:
         for ccy in ("BTC", "ETH"):
             c0, parts = t_start, []
@@ -353,7 +367,7 @@ def dist(x: pd.Series) -> dict:
             "iqr": q[0.75] - q[0.25], "p1": q[0.01], "p99": q[0.99]}
 
 
-def validate_forward(conn) -> pd.DataFrame:
+def validate_forward(conn, cutoff_ms: int) -> pd.DataFrame:
     """Our forward vs Deribit's underlying_price on live quote snapshots (one row per run and expiry).
 
     Same construction as for trades, evaluated at each quote row's exchange_ts_ms with the row's
@@ -368,7 +382,8 @@ def validate_forward(conn) -> pd.DataFrame:
             "min(q.underlying_index) AS src "
             "FROM option_quotes q JOIN instruments i USING (instrument_id) "
             "JOIN collector_runs r USING (run_id) WHERE r.status = 'ok' AND i.base_currency = %(c)s "
-            "AND i.expiration_ts_ms - q.exchange_ts_ms >= 86400000 GROUP BY 1, 3", {"c": ccy})
+            "AND i.expiration_ts_ms - q.exchange_ts_ms >= 86400000 AND q.exchange_ts_ms < %(cut)s "
+            "GROUP BY 1, 3", {"c": ccy, "cut": cutoff_ms})
         q = pd.DataFrame(cur.fetchall(), columns=[d.name for d in cur.description])
         t0, t1 = int(q["t"].min()), int(q["t"].max()) + 1
         _, bars = load_inputs(conn, ccy, t0, t1)
@@ -394,7 +409,8 @@ def main() -> None:
                     default=dt.datetime.now(dt.timezone.utc).date())
     ap.add_argument("--out-dir", default=None, help="default data/phase2")
     ap.add_argument("--reuse-stage1", action="store_true",
-                    help="skip the database pass; read stage1.parquet and waterfall from out-dir")
+                    help="no database access: read stage1.parquet and the stage-1 reports saved "
+                         "with it (waterfall, forward check), so reports match the dataset")
     args = ap.parse_args()
     res_dir = REPO_ROOT / "results"
     import pathlib
@@ -403,23 +419,29 @@ def main() -> None:
     out = out_dir / "vol_dataset.parquet"
     pd.set_option("display.width", 200)
 
+    # Stage-1 reports are computed once, at build time, with the same cutoff as the trades, and
+    # saved next to stage1.parquet; --reuse-stage1 reads them instead of re-querying the database
+    # (re-querying counted trades that arrived after the build, so reports drifted from the data).
     if args.reuse_stage1:
         st1 = pd.read_parquet(out_dir / "stage1.parquet")
-        wf = pd.read_csv(out_dir / "stage1_waterfall.csv", index_col=0, keep_default_na=False)
+        waterfall = pd.read_csv(out_dir / "stage1_waterfall.csv", index_col=0)
+        fwd_check = pd.read_csv(out_dir / "stage1_forward_check.csv")
     else:
-        st1, wf = build(args.start, args.end)
+        cutoff = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+        st1, wf = build(args.start, args.end, cutoff_ms=cutoff)
+        t0 = int(dt.datetime.combine(args.start, dt.time(), dt.timezone.utc).timestamp() * 1000)
+        t1 = min(cutoff, int(dt.datetime.combine(args.end, dt.time(), dt.timezone.utc).timestamp()
+                             * 1000) + 86_400_000)
+        with connect() as conn:
+            excl = pd.DataFrame(conn.execute(EXCLUDED_SQL, {"t0": t0, "t1": t1}).fetchall(),
+                                columns=["currency", "block", "combo", "liquidation", "post_expiry",
+                                         "all_option_trades"]).set_index("currency").T
+            fwd_check = validate_forward(conn, cutoff)
+        waterfall = pd.concat([excl, wf.rename(index={"": "kept"})]).fillna(0).astype(int)
         st1.to_parquet(out_dir / "stage1.parquet", index=False)
-        wf.to_csv(out_dir / "stage1_waterfall.csv")
+        waterfall.to_csv(out_dir / "stage1_waterfall.csv")
+        fwd_check.to_csv(out_dir / "stage1_forward_check.csv", index=False)
     pop = finish(st1)
-    t0 = int(dt.datetime.combine(args.start, dt.time(), dt.timezone.utc).timestamp() * 1000)
-    t1 = int(dt.datetime.combine(args.end, dt.time(), dt.timezone.utc).timestamp() * 1000) + 86_400_000
-    with connect() as conn:
-        excl = pd.DataFrame(conn.execute(EXCLUDED_SQL, {"t0": t0, "t1": t1}).fetchall(),
-                            columns=["currency", "block", "combo", "liquidation", "post_expiry",
-                                     "all_option_trades"]).set_index("currency").T
-        fwd_check = validate_forward(conn)
-    wf = wf.rename(index={"": "kept"})
-    waterfall = pd.concat([excl, wf]).fillna(0).astype(int)
     print("\nWaterfall (trades):\n" + waterfall.to_string())
 
     pop["t_utc"] = pd.to_datetime(pop["t"], unit="ms", utc=True)

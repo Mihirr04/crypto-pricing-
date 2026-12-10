@@ -287,11 +287,223 @@ flat baseline is worse than the smile in every month.
 **Bar for a neural network:** beat `trailing_smile` on the common rows: MAE 1.57 vp, median
 0.76 vp, 5.8e-4 coin, and show where (by bucket and month), not only overall.
 
+## Step 3: noise floor, ridge and MLP
+
+**Decisions (2026-12-09).** Primary target: `smile_resid`; the models predict a correction to
+the trailing smile, sigma_hat = smile_iv + f(x). Secondary: an MLP on raw IV without the smile
+(`mlp_only`).
+
+### Noise floor (`python -m scripts.noise_floor`, `results/phase2_noise_floor.csv`)
+
+Half the quoted spread, h = (ask IV - bid IV) / 2, for clean OTM quotes of the live period
+(2026-11-28 05:55 to 2026-12-09, 312,627 quotes). A trade at the bid or the ask sits about h from
+the mid IV, so no model of the mid can beat h on such trades. Compared with the smile's absolute
+error on trades (median, vol points):
+
+| bucket | BTC h | BTC smile, live | BTC smile, year | ETH h | ETH smile, live | ETH smile, year |
+|---|---|---|---|---|---|---|
+| k/sqrt(T) <= -1.0 | 1.14 | 5.05 | 1.87 | 1.19 | 4.03 | 1.58 |
+| -1.0 to -0.5 | 0.66 | 2.35 | 0.98 | 0.89 | 2.10 | 0.87 |
+| -0.5 to -0.2 | 0.40 | 1.76 | 0.66 | 0.45 | 1.79 | 0.69 |
+| -0.2 to 0.2 | 0.34 | 1.41 | 0.51 | 0.42 | 1.42 | 0.74 |
+| 0.2 to 0.5 | 0.33 | 1.09 | 0.55 | 0.38 | 0.97 | 0.59 |
+| 0.5 to 1.0 | 0.46 | 1.73 | 0.76 | 0.48 | 1.07 | 0.67 |
+| > 1.0 | 0.80 | 3.31 | 1.37 | 0.75 | 2.66 | 1.00 |
+| T 1 to 7 days | 1.17 | 3.68 | 1.16 | 1.44 | 2.88 | 1.22 |
+| T 7 to 30 days | 0.62 | 2.75 | 0.69 | 0.68 | 1.45 | 0.54 |
+| T 30 to 90 days | 0.40 | 1.13 | 0.39 | 0.46 | 0.63 | 0.33 |
+| T over 90 days | 0.34 | 0.98 | 0.21 | 0.42 | 0.63 | 0.21 |
+
+- **Over the live period the smile's median error is 1.4 to 4.4 times the median half-spread
+  in every bucket** (lowest for ETH 30 to 90 days, 1.4; highest for the BTC far put wing, 4.4). The live period contains the 3 to 5
+  December volatility event, so this is a stressed sample.
+- **Over the whole year the smile's median error is 0.5 to 1.7 times the live half-spreads,**
+  closest near ATM and lowest at long expiries (0.2 vp vs 0.34 to 0.42). But the spreads are from
+  11 days only and the errors from 12 months; spreads were not observed outside the live period,
+  so the year comparison is indicative only. Taken together: outside stress, a trade-level model
+  has little room near ATM and at long expiries before it hits bid/ask bounce; most room is in
+  the wings, short expiries and fast markets.
+- Quotes and trades are different samples (every strike per snapshot vs where trading happens).
+
+### Models and fixed hyperparameters (`src/models/vol_models.py`)
+
+All fixed on 2026-12-09 before any step 3 test result was computed.
+
+- **Inputs** (14): k, k/sqrt(T), T, baseline ATM IV, smile coefficients a, b, c (sigma = a + b k
+  + c k^2, stored by the dataset build), 24 h realized vol, RR25, taker direction, ETH flag, and
+  missing flags for baseline, RR25 and realized vol. `mlp_only` drops a, b, c (11 inputs).
+- **Scaling:** mean and std per input from the training rows only; z = (x - mean) / std, missing
+  -> 0 (the training mean), clipped to +-10 (a near-degenerate parabola gives extreme
+  coefficients).
+- **Targets in vol points.** Residual models: y = smile_resid x 100, prediction smile_iv + y_hat,
+  trained on rows with a smile, NaN where there is no smile. `mlp_only`: y = IV x 100.
+- **Ridge (`smile_ridge`):** beta = (Z'Z + alpha I)^-1 Z'(y - mean y), alpha = 1.0 on
+  standardized inputs (n is 10^4 to 10^6, so close to OLS). Fitted on the whole training fold.
+- **MLP (`smile_mlp`, `mlp_only`):** 3 hidden layers 64-64-32, SiLU, linear output; Huber loss
+  with delta = 1 vol point on y - mean(y); AdamW, learning rate 1e-3, weight decay 1e-4; batch
+  4096; at most 30 epochs; early stopping with patience 3 on the validation Huber loss, best
+  weights restored. Validation = the last 10% of the training fold by time; the MLP trains on
+  the first 90%. Seeds 0, 1, 2 for every fold (initial weights and shuffling).
+- **Seed variation and the MLP-vs-ridge test:** metrics are reported as mean and std over the 3
+  seeds. The MLP's gain over ridge is said to exceed seed variation only if every seed beats
+  ridge and the mean gain is more than 2 seed standard deviations. Checked overall, by currency,
+  by month and by currency and moneyness, for MAE (vp), median abs error (vp) and MAE (coin).
+- **Harness:** unchanged protocol (monthly expanding walk-forward, 1-day embargo, common rows,
+  coverage separately). December 2026 is also reported on its own.
+
+Tests (`tests/test_vol_models.py`): design columns and flags; scaling uses training statistics
+only and clips; changing every test row (features and targets) leaves a fitted ridge and MLP
+unchanged; ridge recovers a linear residual; residual models give NaN without a smile; the MLP
+learns a nonlinear residual, is identical for the same seed, and validates on the latest 10% by
+time even when rows arrive shuffled.
+
+### Running step 3 (`python -u -m src.models.step3`)
+
+The first full run (2026-12-09) ran out of memory while fitting June 2026, after six test
+months, and saved nothing. The run was rebuilt to bound memory and to resume; **no
+hyperparameter and no part of the protocol changed.**
+
+- **Cache:** the 14 inputs as one float32 matrix, plus t, smile_resid, iv, smile_iv, all rows
+  sorted by t (stable sort), written once per dataset version to `data/phase2/step3/`. Targets
+  stay float64 (30 MB each) so fits are bit-identical to the in-process code.
+- **Folds are slices.** With rows sorted by t, train = the prefix with t < month start - 1 day
+  and the test month is a contiguous block, so both are views of a memory-mapped file. The one
+  full-size copy per fit is the scaled training window (float32); MLP batches index into it.
+  Ridge sums Z'Z and Z'y over row chunks instead of building a float64 Z.
+- **One subprocess per (month, model, seed)**, so all memory goes back to the OS after each
+  fit. Each finished fit is saved at once (predictions, then a metadata file as the completion
+  marker); a rerun skips finished fits. The save folder is keyed on the hyperparameters, the
+  dataset version, the embargo and the training cap, so saved fits are never reused under
+  other settings.
+- **Peak memory per fit** is logged and written to `results/phase2_step3_fits.csv` with
+  epochs, validation loss and training rows.
+- **Checks.** `tests/test_step3.py`: the array path gives the same epochs, validation loss and
+  predictions as the DataFrame path on time-shuffled data; folds match `monthly_splits`; resume
+  logic. Rerunning 2025-12 `smile_mlp_s0` reproduced the failed run's log (6 epochs, validation
+  loss 0.3778); 2026-01 gave 6 epochs and 0.3760 vs 0.3761 logged (the model file was edited
+  after that run, so exact identity with it cannot be confirmed).
+- **Memory:** a probe of the largest fold (2026-12, 3.63M training rows, one epoch) peaked at
+  1.17 GB for the MLPs and 0.9 GB for ridge. **No training cap is applied**: every fold trains
+  on its full expanding window. (`--max-train-rows N` exists, to train every model on the N
+  most recent rows of each window if memory ever requires it; it was not used.)
+- **Run record** (`results/phase2_step3_fits.csv`): 91 fits (13 test months x ridge + 3
+  `smile_mlp` + 3 `mlp_only`). Peak memory 0.51 to 1.21 GB. MLP early stopping at 4 to 30 epochs
+  (median 13 for `smile_mlp`, 11 for `mlp_only`); one fit (2026-02 `smile_mlp_s2`) hit the
+  30-epoch cap. Wall-clock seconds are not comparable across fits (one 2026-07 fit logs 13.6 h,
+  which reflects the machine pausing, not compute).
+
+### Step 3 results
+
+Same protocol as step 2: 13 monthly test folds (2025-12 to 2026-12, December 1 to 9 only),
+common rows only (2,551,029 trades where every model has a prediction). MLP numbers are the
+mean over seeds 0, 1, 2, with the seed std in brackets. Files: `results/phase2_eval_*_seedagg.csv`
+(seed-aggregated), `results/phase2_eval_*.csv` (per seed), `results/phase2_eval_mlp_vs_ridge.csv`,
+`results/phase2_eval_december*.csv`.
+
+**Overall**
+
+| model | MAE (vp) | median (vp) | bias (vp) | MAE (coin) | MAE (USD) |
+|---|---|---|---|---|---|
+| flat_atm | 6.69 | 2.71 | -4.47 | 1.76e-3 | 100.2 |
+| trailing_smile | 1.57 | 0.76 | -0.19 | 5.84e-4 | 32.0 |
+| smile_ridge | 1.58 | 0.78 | -0.05 | 5.98e-4 | 32.8 |
+| smile_mlp | **1.45** (0.02) | **0.70** (0.004) | -0.09 | **5.51e-4** (9e-6) | **29.3** |
+| mlp_only | 2.53 (0.25) | 1.12 (0.02) | -0.02 | 1.06e-3 | 58.9 |
+
+- **`smile_mlp` beats the step 2 bar** (the trailing smile) by 0.12 vp MAE (7.8%), 0.06 vp median
+  (8.0%) and 3.3e-5 coin (5.7%). Every seed beats the smile and ridge overall, and the gain over
+  ridge exceeds the seed-noise rule (mean gain more than 2 seed std, every seed positive) for all
+  three metrics.
+- **The gain is small next to the problem's scale.** It is 0.06 vp at the median, while the median
+  half-spread is 0.33 to 0.46 vp near ATM (noise floor above). The MLP closes a fraction of the
+  smile-to-spread gap, not most of it.
+- **Ridge does not help.** A linear correction on the same inputs removes most of the smile's
+  bias (-0.19 to -0.05 vp) but its MAE is slightly worse than the smile's. Whatever the MLP adds is
+  nonlinear (interactions of k, T and the smile coefficients) or comes from the robust Huber loss
+  (ridge is fitted by least squares and is pulled by wing outliers). This step does not separate
+  the two; a linear model with Huber loss would.
+- **`mlp_only` does not replace the smile.** Without the smile coefficients the MLP is 61% worse
+  than the trailing smile on MAE, with large seed variation (2.28 to 2.78 vp). It is still 62%
+  better than the flat baseline, so it learns a smile from k, T and RR25, but not as well as a
+  parabola fitted to the last trades. Its first fold (2025-12, 23k training rows) is 7.4 vp.
+
+**By month (MAE vp; "pass" = every seed beats the reference and the mean gain exceeds 2 seed std)**
+
+| month | smile | ridge | smile_mlp | gain vs smile | pass vs smile | pass vs ridge |
+|---|---|---|---|---|---|---|
+| 2025-12 | 1.16 | 1.17 | 1.16 | 0.00 | no | yes |
+| 2026-01 | 0.99 | 1.00 | 0.97 | 0.02 | no | no |
+| 2026-02 | 2.36 | 2.37 | 2.35 | 0.00 | no | no |
+| 2026-03 | 1.36 | 1.40 | 1.07 | 0.30 | yes | yes |
+| 2026-04 | 1.05 | 1.05 | 0.91 | 0.14 | yes | yes |
+| 2026-05 | 0.97 | 0.97 | 0.84 | 0.14 | yes | yes |
+| 2026-06 | 1.55 | 1.55 | 1.20 | 0.35 | yes | yes |
+| 2026-07 | 0.89 | 0.91 | 0.75 | 0.14 | yes | yes |
+| 2026-08 | 1.56 | 1.57 | 1.37 | 0.20 | yes | yes |
+| 2026-09 | 1.27 | 1.27 | 1.12 | 0.15 | yes | yes |
+| 2026-10 | 1.31 | 1.31 | 1.13 | 0.18 | yes | yes |
+| 2026-11 | 2.06 | 2.07 | 1.77 | 0.29 | yes | yes |
+| 2026-12 | 5.16 | 5.15 | 5.62 | **-0.47** | no | no |
+
+The "vs smile" column applies the same rule as the pre-registered ridge test, computed from
+`results/phase2_eval_by_month.csv`; it was not part of the plan fixed on 2026-12-09.
+
+- **No gain in the first three folds** (training windows of 23k to 719k rows). From 2026-03 on
+  (1.16M+ rows) the MLP beats the smile in every month by 0.14 to 0.35 vp MAE, consistently across
+  seeds, and on the median and coin MAE too (median fails only in 2026-09).
+- **December 2026 is a clear failure.** The MLP is worse than the smile by 0.47 vp MAE and 0.27
+  vp median, and its seeds disagree (std 0.21 vp vs about 0.005 in calm months). The month
+  contains the 3 to 5 December vol event, and every model's error is 2.5 to 3 times its usual
+  level.
+
+**December 2026 by currency (MAE vp / median vp)**
+
+| | smile | ridge | smile_mlp | bias smile | bias smile_mlp |
+|---|---|---|---|---|---|
+| BTC (82,865 trades) | 5.18 / 2.38 | 5.18 / 2.39 | 5.79 / 2.77 | -0.92 | -2.43 |
+| ETH (19,324 trades) | 5.04 / 2.19 | 5.01 / 2.18 | 4.91 / 2.03 | -1.34 | -1.44 |
+
+The failure is BTC. The BTC MLP has a -2.4 vp bias (bias = prediction minus market, so it predicts IV too low, where the smile is
+-0.9) and is worse than the
+smile in the near-ATM and put buckets (BTC k/sqrt(T) in (-0.2, 0.2]: 4.47 vs 3.48 vp MAE). A
+reading, not tested: the MLP applies corrections learned in calm months (e.g. as a function of
+24 h realized vol or RR25) to inputs far outside their training range, while the smile, refitted
+on the last trades, adapts. The inputs are clipped at +-10 std, which bounds but does not prevent
+this. ETH in December is slightly better than the smile.
+
+**By bucket (all months, MAE vp)**
+
+- **BTC:** the MLP beats ridge in every moneyness bucket, by 0.06 to 0.23 vp, and passes the
+  seed rule in all seven. Largest gains on OTM calls (0.2 to 1.0: 0.18 to 0.23 vp).
+- **ETH:** smaller gains (0.03 to 0.20 vp) and three of seven buckets fail the seed rule
+  ((-1.0, -0.5], (-0.5, -0.2], (0.5, 1.0]). On coin MAE the ETH gain overall fails the rule.
+- **Coin MAE by bucket:** the gain in coin terms is in BTC near ATM and OTM calls and ETH near
+  ATM and (0.2, 0.5]. In the far wings the MLP is no better or slightly worse in coin than ridge,
+  though better in vol points: wing vega is small, so vol-point gains there are worth little in
+  price.
+- **By expiry:** gains are largest at 1 to 30 days (BTC 0.15 to 0.18 vp vs smile) and close to
+  zero beyond 90 days, where the MLP is worse than the smile on the median (BTC 0.275 vs 0.246).
+  This matches the noise floor: little room at long expiries.
+
+**Conclusion for step 3.** On the full walk-forward test the smile-residual MLP beats both the
+trailing smile and a ridge correction, by about 8% in MAE and median vol error and 6% in coin, and
+the gain is larger than seed variation. The gain appears only once the training window passes
+about 1M trades, is concentrated in BTC, short expiries and OTM calls, and reverses in the one
+stressed month in the sample. A desk would not trust this correction in a vol event without a
+regime guard (fall back to the smile when inputs leave their training range). Raw-IV MLP
+(`mlp_only`) is not competitive.
+
 ## Weak points (as an interviewer would see them)
 - **The flat-ATM target is mostly the smile shape.** Step 2 makes this concrete: a trailing
   parabola removes 76% of the flat baseline's MAE. A neural network should be judged against the
   trailing smile, and the smile residual (`smile_resid`) is the more honest target for a
-  "correction" model. Which target to train on is a Phase 2 step 3 decision.
+  "correction" model. Step 3 trains on `smile_resid` for this reason.
+- **The step 3 gain is small and fails in stress.** About 0.06 vp at the median, well inside
+  the 0.3 to 0.5 vp half-spread near ATM, and negative in December 2026. Only one stressed month
+  is in the test sample, so the stress result rests on 9 days.
+- **The MLP-vs-smile seed test per month was added after the results were seen** (the
+  pre-registered test was MLP vs ridge). It uses the same rule, but it is post hoc.
+- **No ablation:** MLP vs ridge mixes nonlinearity and loss (Huber vs least squares).
 - **Trade prices carry the bid/ask spread.** Taker direction captures its sign, not its size.
 - **The OTM filter uses our own F,** so near the money a forward error can move a trade across
   the ATM line (a 2 bps error moves k by 0.0002).

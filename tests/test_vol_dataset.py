@@ -15,7 +15,8 @@ from src.pricing import black76
 
 H = 3_600_000
 COMPARE = ["F", "T", "k", "iv", "delta", "baseline_atm_iv", "n_atm", "rv_24h", "iv_25c", "iv_25p",
-           "rr25", "direction_sign", "target", "smile_iv", "n_smile", "smile_resid"]
+           "rr25", "direction_sign", "target", "smile_iv", "n_smile", "smile_resid", "smile_a",
+           "smile_b", "smile_c"]
 
 
 # ---- trailing_fit and realized_vol against naive versions ----
@@ -82,6 +83,10 @@ def test_trailing_quadfit_matches_naive_and_does_not_extrapolate():
     want = naive_quad(tq, xq, tp, x, y, H, 8)
     np.testing.assert_allclose(got, want, rtol=1e-7, atol=1e-9, equal_nan=True)
     assert np.isfinite(got).mean() > 0.3
+    # Coefficients reproduce the prediction: smile = c0 + c1 k + c2 k^2.
+    _, _, cf = vd.trailing_quadfit(tq, xq, tp, x, y, H, 8, return_coefs=True)
+    np.testing.assert_allclose(cf[:, 0] + cf[:, 1] * xq + cf[:, 2] * xq ** 2, got, equal_nan=True)
+    assert (np.isnan(cf[:, 0]) == np.isnan(got)).all()
     # Outside the window's k range: NaN, even with plenty of points.
     far, _ = vd.trailing_quadfit(tq[-1:], np.array([9.0]), tp, x, y, H, 8)
     assert np.isnan(far[0])

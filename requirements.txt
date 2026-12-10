@@ -9,3 +9,5 @@ matplotlib
 pyarrow
 pytest
 jupyter
+torch
+psutil
