@@ -36,6 +36,8 @@ PRIMARY_HORIZON = "60s"
 ROBUSTNESS_HORIZONS = ("10s", "5m")
 SPLIT_GAP_MS = max(HORIZONS.values())         # 5 min: longest label window
 GROUP_KEY = ["currency", "instrument_name", "t", "side"]
+# Sweep: one aggressive action across strikes (and expiries): same currency, ms and taker side.
+SWEEP_KEY = ["currency", "t", "side"]
 ORDER_FEATURES = list(FEATURES)               # same names; size_ratio recomputed per order
 
 
@@ -63,9 +65,11 @@ def apply_perp_filter(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def group_ids(df: pd.DataFrame) -> np.ndarray:
-    """Integer order id per row from GROUP_KEY (same id = same order)."""
-    return df.groupby(GROUP_KEY, sort=False).ngroup().to_numpy()
+def group_ids(df: pd.DataFrame, level: str = "order") -> np.ndarray:
+    """Integer group id per row: level 'order' groups by GROUP_KEY (one instrument), 'sweep' by
+    SWEEP_KEY (all instruments of the currency hit in the same ms by the same taker side)."""
+    key = {"order": GROUP_KEY, "sweep": SWEEP_KEY}[level]
+    return df.groupby(key, sort=False).ngroup().to_numpy()
 
 
 def trailing_median_ratio(t: np.ndarray, amount: np.ndarray, grp: np.ndarray) -> np.ndarray:
@@ -109,6 +113,7 @@ def to_orders(df: pd.DataFrame, size: pd.DataFrame | None = None) -> pd.DataFram
     d["_w_price"] = d["price"] * a
     d["_w_hs"] = d["half_spread_coin"] * a
     d["_w_iv"] = d["iv"] * a
+    d["_w_vega"] = d["vega_coin"] * a
     for name in HORIZONS:
         d[f"_w_mk_{name}"] = d[f"markout_{name}"] * a
     first_cols = ["trade_id", "expiry_ms", "K", "is_call", "otm", "F0", "forward_method",
@@ -118,7 +123,7 @@ def to_orders(df: pd.DataFrame, size: pd.DataFrame | None = None) -> pd.DataFram
     first_cols += [f"perp_age_end_{n}_ms" for n in HORIZONS]
     agg = {c: (c, "first") for c in first_cols if c in d.columns}
     agg.update(amount=("amount", "sum"), n_fills=("amount", "size"), _w_price=("_w_price", "sum"),
-               _w_hs=("_w_hs", "sum"), _w_iv=("_w_iv", "sum"))
+               _w_hs=("_w_hs", "sum"), _w_iv=("_w_iv", "sum"), _w_vega=("_w_vega", "sum"))
     for name in HORIZONS:
         agg[f"_w_mk_{name}"] = (f"_w_mk_{name}", "sum")
         agg[f"_n_lab_{name}"] = (f"markout_{name}", "count")
@@ -127,6 +132,9 @@ def to_orders(df: pd.DataFrame, size: pd.DataFrame | None = None) -> pd.DataFram
     o["price"] = o.pop("_w_price") / A                       # VWAP, coin per contract
     o["half_spread_coin"] = o.pop("_w_hs") / A
     o["iv"] = o.pop("_w_iv") / A
+    # Fill-weighted vega: a per-fold half-spread h_vp gives h_vp / 100 * vega_coin_w, which equals
+    # the fill-weighted trade-level half-spread because h_vp is the same for every fill.
+    o["vega_coin_w"] = o.pop("_w_vega") / A
     for name in HORIZONS:
         lab = o.pop(f"_n_lab_{name}").to_numpy() > 0           # label availability depends on t only
         mk = np.where(lab, o.pop(f"_w_mk_{name}").to_numpy() / A, np.nan)
@@ -216,6 +224,15 @@ def main() -> None:
             r[f"distinct_windows_{name}"] = int(pd.Series(g.loc[lab, "t"] // HORIZONS[name]).nunique())
         ess.append(r)
     ess = pd.DataFrame(ess)
+    sw = group_ids(o_otm, "sweep")
+    per_sweep = np.bincount(sw)
+    sweep_report = pd.DataFrame([{
+        "otm_orders": len(o_otm), "sweeps": len(per_sweep), "orders_merged": len(o_otm) - len(per_sweep),
+        "sweeps_with_2plus_orders": int((per_sweep > 1).sum()),
+        "orders_in_multi_order_sweeps": int((per_sweep[sw] > 1).sum()),
+        "max_orders_per_sweep": int(per_sweep.max())}])
+    sweep_report.to_csv(res / "phase3_v1_sweeps.csv", index=False)
+    print("\nSweep grouping (OTM orders):\n" + sweep_report.to_string(index=False))
 
     gid = np.arange(len(o_otm))                      # order rows are already one per group
     splits = []

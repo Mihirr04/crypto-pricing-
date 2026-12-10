@@ -2,6 +2,10 @@
 
 The trade-level dataset is described first; the v1 modelling tables built from it (OTM only,
 perp-trade filter, order-level rows, walk-forward splits) are in "v1 modelling dataset" below.
+**The labels used for modelling are the per-fold labels** in "Per-fold labels, final holdout and
+folds" at the end. The quote-table labels (`toxic_N` in the parquet files, and every base rate
+reported before that section) are superseded: their threshold used quotes from the end of the
+sample and assumed trades at the touch.
 
 One row per option trade: markout labels at 10 s, 60 s and 5 min, and features known strictly
 before the trade. No model yet.
@@ -382,9 +386,192 @@ as pooled.
   model.
 - **The half-spread table was measured on 2026-11-28 to 2026-12-09 quotes,** the end of the
   sample and inside the last test month. It is a fixed constant in the label, not a feature, but
-  it is still information from the end of the sample applied to every month.
+  it is still information from the end of the sample applied to every month. **Fixed: per-fold
+  tables (below).**
 - **Order grouping is a proxy.** A parent order sweeping several strikes, or arriving over
   several milliseconds, stays as several rows; two independent takers hitting the same
   instrument in the same ms and direction are merged.
 - **`d_atm_iv_1h` is missing for 42.4% of OTM orders.** A model must handle missing values
   (XGBoost does natively; the logistic baseline needs an indicator and a fill value).
+
+## Per-fold labels, final holdout and folds (2026-12-10, third round)
+
+Build: `python -m src.features.toxic_folds` (`src/features/toxic_folds.py`, tests in
+`tests/test_toxic_folds.py`). Reports: `results/phase3_folds.csv` (one row per month),
+`results/phase3_halfspread_folds.csv` (every fold's table). Labels are not stored: a fold's labels
+are `fold_labels(orders, table)`, computed from the order table and that fold's table.
+
+All rules below were fixed before any per-fold label was computed. No model has been fitted.
+
+### 1. Half-spread leakage: per-fold tables from trades
+
+**Problem.** The step 1 table came from live quotes of 2026-11-28 to 2026-12-09: the end of the
+sample, inside the holdout and the last test month, applied to every month's labels.
+
+**The quote table cannot be rebuilt per fold:** live quote collection started 2026-11-28, so no
+fold (and not the holdout) has any quote data before its test period. Every fold would be
+unusable.
+
+**What exists for every month:** each trade's Deribit mark price (present for 100% of trades).
+The per-fold table therefore uses the **effective half-spread**,
+h = s (price - mark) / vega_coin x 100 (vol points), what the taker paid over the mid proxy.
+
+- **Mark is a good mid proxy.** On 328,953 live quote snapshots (2026-12-01 to 12-09, after the
+  holdout), (mark - mid) / quoted half-spread has median 0.00 (BTC) and 0.02 (ETH), interquartile
+  range about +-0.14; mark is outside the touch 2.3% of the time.
+- **Trades happen well inside the quoted spread.** On the same days, the median effective
+  half-spread per cell is 0.39 times the quoted half-spread (cell range -0.5 to 1.2). So the step
+  1 assumption "trades happen at the touch" was wrong, and the quote-based threshold was about
+  2.5 times too large.
+- **The effective spread is the right threshold for this label anyway.** With sigma held at the
+  trade's IV, the maker's P&L against mid at t + N is (half-spread the trade actually paid) -
+  markout. The trade's own distance from mid is the effective half-spread, not the touch.
+
+Rules (constants in `toxic_folds.py`):
+- Fold cutoff c = test-month start - 5 min. Table trades: OTM population trades with t in
+  [c - 30 days, c). Trailing 30 days rather than expanding, because spreads move with activity
+  (monthly BTC median h from 0.07 to 0.16 vp).
+- Cell = currency x k/sqrt(T) bucket x T bucket (as before). Median h if the cell has at least
+  200 trades and a positive median; else the currency x T-bucket median under the same rule;
+  else the cell has no threshold and its orders have no label in that fold.
+- Labels of fold f, train and test rows alike: half_spread_coin = h_f / 100 x vega_coin_w
+  (fill-weighted vega, so the order threshold equals the fill-weighted trade-level one);
+  toxic_N = markout_N > half_spread_coin. Markouts are unchanged.
+- A fold is **unusable** if fewer than 99% of its labelled test orders get a threshold.
+
+**Result: 2026-08 is unusable.** Its table has 3 BTC cells beyond 90 days with no threshold: their
+medians are about zero, and the BTC 90+ day fallback median is -0.002 vp (16,636 trades). Long
+dated BTC options traded at mark in July. 92.2% of August's test orders get a threshold.
+
+**Per fold, 60 s toxic rate on the test month, quote table vs per-fold table:**
+
+| test month | train days | train orders | test orders | labelled 60 s | old (quote table) | new (fold table) | new BTC / ETH | mean h, vp (old -> new) | usable |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-01 | 34 | 353,632 | 292,806 | 291,011 | 7.1% | 31.6% | 32.7% / 29.0% | 0.83 -> 0.23 | yes |
+| 2026-02 | 65 | 646,391 | 389,811 | 389,087 | 12.8% | 34.9% | 36.1% / 31.6% | 0.85 -> 0.28 | yes |
+| 2026-03 | 93 | 1,036,236 | 337,017 | 336,241 | 8.1% | 29.6% | 31.0% / 26.5% | 0.85 -> 0.29 | yes |
+| 2026-04 | 124 | 1,373,268 | 234,980 | 233,426 | 5.6% | 25.5% | 28.5% / 19.3% | 0.83 -> 0.27 | yes |
+| 2026-05 | 154 | 1,608,248 | 195,969 | 193,303 | 4.0% | 21.6% | 23.6% / 17.0% | 0.82 -> 0.29 | yes |
+| 2026-06 | 185 | 1,804,222 | 253,297 | 252,606 | 9.3% | 32.7% | 34.3% / 27.1% | 0.76 -> 0.31 | yes |
+| 2026-07 | 215 | 2,057,521 | 200,043 | 197,121 | 3.8% | 24.0% | 25.6% / 18.1% | 0.77 -> 0.25 | yes |
+| 2026-08 | 246 | 2,257,559 | 179,743 | 163,689 | 5.7% | 29.9% | 29.9% / 30.0% | 0.77 -> 0.24 | **no** (92.2% coverage) |
+| 2026-09 | 277 | 2,437,307 | 146,841 | 146,585 | 5.3% | 30.9% | 31.3% / 30.0% | 0.88 -> 0.26 | yes |
+| 2026-10 | 307 | 2,584,146 | 154,106 | 153,871 | 5.1% | 29.3% | 29.9% / 28.1% | 0.86 -> 0.25 | yes |
+
+Pooled over the 9 usable folds (2,193,251 labelled test orders): 7.5% -> 29.6%. At 10 s the
+fold rates are 15.7% to 31.1% (old 1.8% to 5.9%); at 5 min 30.8% to 40.1% (old 9.3% to 22.8%).
+
+**What this means.** The threshold fell by about 70% (0.76 to 0.88 vp -> 0.23 to 0.31 vp), so
+about 30% of OTM orders are now toxic at 60 s instead of about 8%. The class imbalance is much
+milder. In back-month cells the threshold is often only 0.01 to 0.05 vp, so there the label is
+close to "the taker's position gained at all", which mixes noise into it. The new rates also
+vary less across months (21.6% to 34.9%, against 3.8% to 12.8% before).
+
+### 2. Final holdout
+
+**November 2026** (the last full month, 205,161 OTM orders) is the final holdout. It is in no
+walk-forward fold (no fold trains or tests on it; the last fold's training data ends
+2026-09-30 23:55), no fold's half-spread table window, and none of the analysis in this section
+(the d_atm_iv_1h study uses pre-holdout orders only). Only its size has been computed; no label
+rate or statistic of it. Its own half-spread table (trades of 2026-10-01 to 10-31 23:55) is
+stored with role `holdout`. **It will be evaluated once, after the model, features and
+thresholds are final; nothing is changed after seeing that result.**
+
+December 2026 (1 to 9, 109,935 OTM orders) comes after the holdout. It is not used for training or
+evaluation.
+
+**Disclosure.** Decisions made before this round looked at full-sample statistics, which
+included November: the OTM restriction, the perp-trade filter, the 60 s primary horizon and the
+step 1 diagnostics. They were not tuned to November, but the holdout is clean only from this
+round on. The mark-vs-mid check above used 2026-12-01 to 12-09 quotes (after the holdout).
+
+### 3. Fold structure
+
+Expanding monthly walk-forward; test month m; train = orders with t < start(m) - 5 min; at least
+30 days of data before the cutoff (`MIN_TRAIN_DAYS`). Dropped: 2025-11 (0 days) and 2025-12
+(3 days). **10 walk-forward folds (2026-01 to 2026-10), 9 usable** (2026-08 unusable, above).
+Train size, test size and 60 s base rate per fold: table above.
+
+### 4. Missing d_atm_iv_1h (`scripts/datm_missing.py`, pre-holdout orders only)
+
+Missing for 42.3% of the 2,738,254 pre-holdout OTM orders (BTC 33.3%, ETH 64.3%).
+Recounting the ATM fit's inputs for every order, the first failing reason
+(`results/phase3_datm_missing_reasons.csv`):
+
+| reason | share of missing |
+|---|---|
+| one-sided: ATM trades in the hour, but fewer than 2 on one side of k = 0 | 81.7% |
+| empty hour: no ATM trade at all in [t - 1 h, t) or [t - 2 h, t - 1 h) | 17.0% |
+| young expiry: first trade in the expiry less than 2 h before t | 1.2% |
+| expiry absent from the Phase 2 pool | 0% |
+
+Which fit fails: only ATM(t - 1 h) 476k, only ATM(t) 244k, both 438k.
+
+- **It is not data gaps or collector outages.** Option trades come from the history API (complete);
+  no day has 100% missing (daily missing share p5 / p50 / p95 = 26% / 48% / 81%).
+- **It is market activity.** Missing share by UTC hour: BTC 17% at 15 to 16 h (US/EU overlap),
+  48% at 22 to 23 h. By tenor: BTC 24% at 7 to 30 days, 63% beyond 90 days; ETH 58% to 94%. By
+  expiry age: 84% to 92% within 2 h of the first trade, 30% to 65% after a week. The rule
+  (2 ATM trades on each side of k = 0, twice, in consecutive hours) is demanding for a quiet expiry.
+- **Missingness is related to the label.** 60 s toxic rate with the fold labels, usable test folds:
+  **present 31.9% (1,273,602 orders) vs missing 26.3% (919,649)**. Within currency x tenor the
+  missing rows are 2.6 to 8.0 points less toxic; reweighted to the same cell mix, -4.9 points.
+  Missing means a quiet expiry, and quiet markets are less toxic.
+
+**Recommendation (not applied): keep the feature with a missing indicator.** Dropping it loses a
+feature that is present for 58% of orders. Dropping the rows biases the sample towards busy
+markets and throws away a label-relevant signal (missing = quiet, -4.9 points). Fixing the
+source is possible only by redefining the feature (a longer window, fewer trades per side, or a
+cross-expiry ATM). That is a post-hoc change made after seeing labels, and it would still leave
+gaps for young and quiet expiries. The indicator is known at t (it depends only on trades
+before t), so it is not leakage. XGBoost handles the NaN natively; the logistic baseline needs
+the indicator plus a fill value (0, no change).
+
+### 5. Evaluation harness (`src/models/toxic_eval.py`, code only)
+
+Per fold and pooled: PR-AUC (average precision; tied scores are one block), PR-AUC / base rate,
+and, at fixed score thresholds (default 0.2 to 0.6), flagged share, precision, recall and lift
+(precision / the fold's base rate). Standard errors clustered by clock-aligned 60 s window:
+- linearised cluster-robust SE for precision, recall and base rate (ratios of sums);
+- delta method on ln(lift) for lift;
+- cluster bootstrap (resampling whole windows, 200 draws) for PR-AUC.
+
+Every order and every sweep has one t, so each lies in exactly one cluster. Tests check AP
+against hand examples, tie handling, weights against duplication, that the SE equals the
+binomial SE when every row is its own cluster, and that it doubles when every row is copied 4
+times within a cluster. They also check the lift SE against a cluster bootstrap on correlated
+data, and that a random score gives AP equal to the base rate.
+
+**Sweep-level grouping.** `group_ids(df, "sweep")` groups by (currency, t, taker side) across all
+instruments. Fold masks take a `groups` argument and place each group by its earliest t, so a
+sweep never straddles a boundary. On the OTM orders it merges **21,220 orders** (0.7%):
+3,053,350 orders -> 3,032,130 sweeps; 16,496 sweeps contain 2 or more orders (37,716 orders);
+the largest has 41 (`results/phase3_v1_sweeps.csv`).
+
+### Tests (`tests/test_toxic_folds.py`, `tests/test_toxic_eval.py`)
+
+- **Per-fold tables use no test-period data:** setting every trade at or after the cutoff, and
+  every trade before the 30-day window, to 1e6 leaves the table unchanged. A planted leaky table
+  (window extended into the test month) changes under the same poisoning, so the check catches
+  it. Cell medians match a direct computation; fallback, no-threshold and non-positive rules;
+  per-fold label math. On the real tables: each cutoff is the test start - 5 min, each window
+  is 30 days, and no walk-forward table reaches the holdout.
+- **Holdout exclusion:** the project calendar gives roles dropped (2025-11, 2025-12), fold (2026-01
+  to 2026-10), holdout (2026-11), unused (2026-12). No fold's train or test mask contains a holdout
+  row or anything after it, and every table cutoff is before the holdout.
+- **Minimum training window:** 29.999 days of data drops the fold, 30.0 keeps it. Train ends 5 min
+  before every test month.
+- Group-aware masks keep a group straddling a month end whole; sweep ids merge across instruments.
+
+### Weak points of this round
+
+- **The label definition changed materially** (touch -> effective spread, 7.5% -> 29.6% at 60 s).
+  It is better founded, but it rests on Deribit's mark being an unbiased mid, which was checked
+  only on 9 days of December quotes.
+- **Thresholds near zero in back months.** BTC beyond 90 days has effective spreads of about 0.0
+  to 0.1 vp, which makes those labels mostly sign-of-markout. A floor (for example a tick or the
+  fee) would be a principled fix, but it was not part of the rules fixed in advance.
+- **One unusable fold** (2026-08) leaves a one-month hole in the walk-forward sequence.
+- **Taker fees are not in the threshold.** A maker earns the effective spread plus or minus fees.
+  Deribit's maker rebate and taker fee would shift the break-even; to be added with the Phase 4
+  fee schedule.

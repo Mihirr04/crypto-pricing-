@@ -106,6 +106,74 @@ are not affected: the daily backfill restores them from the history API.
 - Alerts (Windows notification) if any newly logged hour misses more than 10% of its slots for
   either currency, i.e. 2 or more of 12.
 
+**Status 2026-12-10 23:20 UTC.** Since the fix (22:47 UTC): 22:00 hour 12/12 BTC and 12/12 ETH,
+23:00 hour every due slot collected, no stuck `running` rows. Wake-to-run has **not fired yet**:
+the System log shows no standby or wake event since the change, so it is still unverified. Check
+after the first night on AC power: `powercfg /lastwake` and the `HOUR` lines in
+`logs/health_YYYYMMDD.log` for the hours the laptop was asleep.
+
+## Moving the collector to an always-on Linux server (guide, not done)
+The laptop cannot give complete quote coverage (see above). A small cloud VM can. Nothing in
+the collector is Windows-specific except the health alert and the scheduler.
+
+1. **Host.** Ubuntu 24.04 LTS, 2 vCPU, 4 GB RAM, 100 GB disk (option quotes add about 86,000
+   rows a day; 1-second futures bars and trades add more; size the disk for a year and alert at
+   80%). Region near Deribit's servers (London or Amsterdam) keeps latency low; any region works
+   for 5-minute snapshots. Set the clock to UTC and keep NTP on (`timedatectl set-ntp true`):
+   `recv_ts_ms` comes from this clock.
+2. **Access and security.** SSH keys only, password login off, firewall allowing SSH only
+   (`ufw allow OpenSSH; ufw enable`). PostgreSQL listens on localhost only; never open port 5432.
+3. **Software.** PostgreSQL 18 from the PGDG apt repository (Ubuntu 24.04 ships 16), Python
+   3.11+, git. Clone the repo to `/opt/crypto-pricing` with a read-only deploy key, create
+   `.venv` and `pip install -r requirements.txt`. Create the database and `.env` with
+   `python src/db/init_db.py` (interactive; writes `DATABASE_URL` to `.env`), then
+   `python -m src.db.apply_schema`. Then `chmod 600 .env`, owned by the service user; never
+   commit it.
+4. **Schedule with systemd timers** (preferred over cron: a oneshot service never runs twice
+   at once, `Persistent=true` catches up a missed start, logs go to journald). One service and
+   timer per job, run as an unprivileged user:
+   ```ini
+   # /etc/systemd/system/deribit-collector.service
+   [Service]
+   Type=oneshot
+   User=collector
+   WorkingDirectory=/opt/crypto-pricing
+   ExecStart=/opt/crypto-pricing/.venv/bin/python -m src.collect.collector
+   TimeoutStartSec=240
+
+   # /etc/systemd/system/deribit-collector.timer
+   [Timer]
+   OnCalendar=*:0/5:30
+   AccuracySec=1s
+   Persistent=true
+   [Install]
+   WantedBy=timers.target
+   ```
+   Same pattern for the health check (`OnCalendar=*:0/15`) and the daily backfill
+   (`OnCalendar=*-*-* 11:00:00`, `TimeoutStartSec=12h`). Enable with
+   `systemctl enable --now deribit-collector.timer`; inspect with `systemctl list-timers` and
+   `journalctl -u deribit-collector`. Cron alternative:
+   `*/5 * * * * sleep 30 && cd /opt/crypto-pricing && flock -n /tmp/collector.lock timeout 240 .venv/bin/python -m src.collect.collector`.
+5. **Alerts.** `health.notify` shows a Windows notification through `powershell.exe`; on Linux
+   that call raises `FileNotFoundError`. Before moving, add a Linux notifier (an email or a
+   webhook such as ntfy or Slack) selected by platform. This is the only code change needed.
+6. **Where the data lives.** PostgreSQL on the VM disk (`/var/lib/postgresql/18/main`), logs in
+   `/opt/crypto-pricing/logs`. Nightly `pg_dump -Fc deribit` to object storage (keep 14 days)
+   so a lost VM costs at most a day.
+7. **Getting the data back to the laptop.** Two options, both over SSH:
+   - Read remotely: `ssh -N -L 5433:localhost:5432 collector@<vm>` and point a second
+     connection string at `localhost:5433`. Simple, but analysis then needs the VM online.
+   - Copy incrementally (recommended for research): a nightly script on the laptop exports rows
+     newer than the last synced timestamp from each table
+     (`COPY (SELECT ... WHERE exchange_ts_ms > :last) TO STDOUT`) through the tunnel and inserts
+     them locally with `ON CONFLICT DO NOTHING` (every table has a natural primary key, so a
+     rerun is harmless). `collector_runs` and `instruments` are copied whole (small).
+8. **Cutover.** Run the VM for a few days alongside the laptop; compare per-slot quote counts
+   for the same slots; then disable the laptop tasks (`Disable-ScheduledTask DeribitCollector`,
+   `CollectorHealth`) and keep `DailyBackfill` until the VM backfill has run cleanly for a week.
+   Rows already on the laptop stay there; the sync script merges the VM's rows into the same
+   tables.
+
 ## Verification
 `python -m scripts.verify_bars_vs_raw --start D1 --end D2` rebuilds every 1s bar from the history
 API's on-book trades (independently of `src/collect/bars.py`) and compares count, volume, last
