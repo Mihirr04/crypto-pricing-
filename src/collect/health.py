@@ -179,7 +179,7 @@ def main() -> int:
                f"No successful quotes run in the last {MAX_AGE_MIN} min. {line[:180]}")
     alerts = hourly(now)
     if alerts:
-        log.error("ALERT %d hour(s) with more than %.0f%% of quote slots missed: %s",
+        log.error("ALERT %d currency-hour(s) with more than %.0f%% of quote slots missed: %s",
                   len(alerts), 100 * MISSED_ALERT_SHARE, "; ".join(alerts))
         notify("Deribit collector: missed slots",
                f"{len(alerts)} currency-hour(s) above {100 * MISSED_ALERT_SHARE:.0f}% missed. "
