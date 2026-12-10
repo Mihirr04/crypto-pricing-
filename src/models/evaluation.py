@@ -190,6 +190,10 @@ def gain_vs(table: pd.DataFrame, by: list[str], better: str, ref: str, metric: s
 
     exceeds_seed_noise: every seed beats ref and the mean gain is more than 2 seed std of the
     family's metric (criterion fixed before seeing results).
+    If ref also has several seeds (ablation, added later): gain_mean = mean(ref) - mean(better),
+    gain_min = the smallest of all ref-seed minus better-seed differences (every seed of
+    `better` must beat every seed of ref), and the noise scale is sqrt(sd_better^2 + sd_ref^2),
+    the seed std of one seed-vs-seed difference. With one ref seed this is the rule above.
     """
     t = table.assign(family=table["model"].map(seed_family))
     rows = []
@@ -198,13 +202,17 @@ def gain_vs(table: pd.DataFrame, by: list[str], better: str, ref: str, metric: s
         b = g.loc[g["family"] == better, metric]
         if r.empty or b.empty:
             continue
-        gains = float(r.iloc[0]) - b.to_numpy()
-        sd = float(np.std(b.to_numpy(), ddof=1)) if len(b) > 1 else 0.0
+        rv, bv = r.to_numpy(float), b.to_numpy(float)
+        gains = rv[:, None] - bv[None, :]
+        sd_b = float(np.std(bv, ddof=1)) if len(bv) > 1 else 0.0
+        sd_r = float(np.std(rv, ddof=1)) if len(rv) > 1 else 0.0
+        sd = float(np.hypot(sd_b, sd_r))
+        gain_mean = float(rv.mean() - bv.mean())
         row = dict(zip(by, key if isinstance(key, tuple) else (key,)))
-        row.update({"ref": ref, "model": better, "ref_" + metric: float(r.iloc[0]),
-                    "mean_" + metric: float(b.mean()), "seed_std": sd,
-                    "gain_mean": float(gains.mean()), "gain_min": float(gains.min()),
-                    "exceeds_seed_noise": bool(gains.min() > 0 and gains.mean() > 2 * sd)})
+        row.update({"ref": ref, "model": better, "ref_" + metric: float(rv.mean()),
+                    "mean_" + metric: float(bv.mean()), "seed_std": sd_b, "ref_seed_std": sd_r,
+                    "gain_mean": gain_mean, "gain_min": float(gains.min()),
+                    "exceeds_seed_noise": bool(gains.min() > 0 and gain_mean > 2 * sd)})
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -263,18 +271,26 @@ def report(err: pd.DataFrame, cov: pd.DataFrame, with_gains: bool) -> None:
         print(a[by + ["model", "n", "mae_vp", "mae_vp_seed_std", "medae_vp", "bias_vp"]].round(3)
               .to_string(index=False))
     if with_gains:
-        gains = []
-        for by in ([], ["currency"], ["month"], ["currency", "m_bucket"]):
-            s = summarize(err, by)
-            for metric in ("mae_vp", "medae_vp", "mae_coin"):
-                g = gain_vs(s, by, "smile_mlp", "smile_ridge", metric)
-                g.insert(0, "metric", metric)
-                g.insert(0, "grouping", "+".join(by) or "overall")
-                gains.append(g)
-        gains = pd.concat(gains, ignore_index=True)
-        gains.to_csv(res / "phase2_eval_mlp_vs_ridge.csv", index=False, float_format="%.6g")
-        print("\n== smile_mlp vs smile_ridge ==")
-        print(gains.round(4).to_string(index=False))
+        # (better, ref, file): the pre-registered test, then the ablation added afterwards.
+        fams = set(err.columns.str.slice(4).map(seed_family))
+        pairs = [("smile_mlp", "smile_ridge", "phase2_eval_mlp_vs_ridge.csv"),
+                 ("smile_mlp", "smile_huberlin", "phase2_eval_mlp_vs_huberlin.csv"),
+                 ("smile_huberlin", "smile_ridge", "phase2_eval_huberlin_vs_ridge.csv")]
+        for better, ref, fname in pairs:
+            if not {better, ref} <= fams:
+                continue
+            gains = []
+            for by in ([], ["currency"], ["month"], ["currency", "m_bucket"]):
+                s = summarize(err, by)
+                for metric in ("mae_vp", "medae_vp", "mae_coin"):
+                    g = gain_vs(s, by, better, ref, metric)
+                    g.insert(0, "metric", metric)
+                    g.insert(0, "grouping", "+".join(by) or "overall")
+                    gains.append(g)
+            gains = pd.concat(gains, ignore_index=True)
+            gains.to_csv(res / fname, index=False, float_format="%.6g")
+            print(f"\n== {better} vs {ref} ==")
+            print(gains.round(4).to_string(index=False))
     cov.to_csv(res / "phase2_eval_coverage.csv", index=False, float_format="%.4f")
     tot = cov.groupby("currency")[["test_rows", "common_rows"]].sum()
     for c in [x for x in cov.columns if x.startswith("coverage_")]:

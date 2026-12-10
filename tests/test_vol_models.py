@@ -41,7 +41,8 @@ def test_standardizer_uses_train_stats_and_clips():
 
 
 @pytest.mark.parametrize("make", [lambda: vm.RidgeModel(),
-                                  lambda: vm.MLPModel("m", True, vm.FULL_COLS, seed=0)])
+                                  lambda: vm.MLPModel("m", True, vm.FULL_COLS, seed=0),
+                                  lambda: vm.ablation_models()[0]])
 def test_fit_uses_training_rows_only(make):
     # Changing every test row (features and targets) must not change the fitted model.
     df = frame(3000)
@@ -104,3 +105,21 @@ def test_mlp_validation_split_is_by_time(monkeypatch):
     vm.MLPModel("m", True, vm.FULL_COLS, seed=0).fit(df, np.arange(2000))
     fit_t, val_t = seen["fit_t"], seen["val_t"]
     assert len(val_t) == 200 and len(fit_t) == 1800 and fit_t.max() < val_t.min()
+
+
+def test_huberlin_is_linear_and_recovers_linear_residual(monkeypatch):
+    # No hidden layers: the net is one Linear layer, and it fits a linear residual like ridge.
+    # Small batch so 3,600 rows give enough optimizer steps (at BATCH=4096 it is 1 step/epoch).
+    import torch
+    monkeypatch.setattr(vm, "BATCH", 64)
+    df = frame(5000)
+    df["smile_resid"] = 0.01 * df["k"] - 0.02 * df["rv_24h"] + 0.003
+    df["iv"] = df["smile_iv"] + df["smile_resid"]
+    names = [m.name for m in vm.ablation_models()]
+    assert names == [f"smile_huberlin_s{s}" for s in vm.SEEDS]
+    m = vm.ablation_models()[0]
+    m.fit(df, np.arange(4000))
+    assert [type(l) for l in m.net] == [torch.nn.Linear]
+    pred = m.predict(df, np.arange(4000, 5000))
+    np.testing.assert_allclose(pred, df["iv"].to_numpy()[4000:], atol=5e-4)
+    assert vm.ablation_signature() != vm.signature()

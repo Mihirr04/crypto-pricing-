@@ -18,6 +18,13 @@ rows, coverage separately); only the execution differs, to bound memory:
   training cap, so a saved unit is never reused under different settings.
 - Peak memory (peak working set) of every fit is logged and written to
   results/phase2_step3_fits.csv with epochs, validation loss and training rows.
+- Ablation (smile_huberlin_s*, added after the step 3 results): its units are saved in their
+  own run folder, keyed on run_key plus vol_models.ablation_signature(), so the 91 step 3 fits
+  are reused unchanged and the ablation fits are never reused under other settings.
+- Guard (src/models/guard.py): smile_mlp_guard_s* = smile_mlp_s* with the trailing smile
+  where rv_24h or baseline_atm_iv exceeds the fold's training 99th percentile. Post-processing
+  of saved predictions, no refit; thresholds and firing rates go to
+  results/phase2_guard_thresholds.csv.
 - --max-train-rows N: train on the N most recent rows of each training window (before rows
   without a target are dropped), for every model and month alike. Default: no cap.
 When every unit is done, the saved predictions are scored by evaluation.run and reported by
@@ -41,6 +48,7 @@ import pandas as pd
 
 from src.db.connection import REPO_ROOT
 from src.models import evaluation as ev
+from src.models import guard as gd
 from src.models import vol_models as vm
 
 DATA = REPO_ROOT / "data" / "phase2" / "vol_dataset.parquet"
@@ -53,9 +61,12 @@ def data_key(path: Path) -> str:
     return hashlib.sha1(repr((st.st_size, st.st_mtime_ns)).encode()).hexdigest()[:12]
 
 
-def run_key(path: Path, max_train_rows: int | None) -> str:
-    return hashlib.sha1(repr((vm.signature(), data_key(path), ev.EMBARGO_MS,
-                              max_train_rows)).encode()).hexdigest()[:12]
+def run_key(path: Path, max_train_rows: int | None, extra: str | None = None) -> str:
+    """extra=None gives the step 3 key unchanged; the ablation passes its own signature."""
+    parts = (vm.signature(), data_key(path), ev.EMBARGO_MS, max_train_rows)
+    if extra is not None:
+        parts += (extra,)
+    return hashlib.sha1(repr(parts).encode()).hexdigest()[:12]
 
 
 # ---- cache ----
@@ -105,7 +116,7 @@ def folds(t_sorted: np.ndarray) -> list[Fold]:
 
 
 def make_model(name: str):
-    for m in vm.all_models():
+    for m in vm.all_models() + vm.ablation_models():
         if m.name == name:
             return m
     raise KeyError(name)
@@ -159,21 +170,56 @@ def save_unit(run_dir: Path, month: str, name: str, pred: np.ndarray, meta: dict
     os.replace(tmpj, j)
 
 
-def load_fits(run_dir: Path) -> pd.DataFrame:
-    rows = [json.loads(j.read_text()) for j in sorted(run_dir.glob("*/*.json"))]
+def load_fits(*run_dirs: Path) -> pd.DataFrame:
+    rows = [json.loads(j.read_text()) for d in run_dirs for j in sorted(d.glob("*/*.json"))]
     return pd.DataFrame(rows)
 
 
-def assemble(cache: dict, fs: list[Fold], run_dir: Path, names: list[str]) -> dict[str, np.ndarray]:
-    """Saved predictions -> one array per model in the parquet's original row order."""
+def assemble(cache: dict, fs: list[Fold], dirs: dict[str, Path]) -> dict[str, np.ndarray]:
+    """Saved predictions -> one array per model in the parquet's original row order.
+    dirs: model name -> its run folder."""
     order = np.asarray(cache["order"])
     out = {}
-    for n in names:
+    for n, run_dir in dirs.items():
         full = np.full(len(order), np.nan)
         for f in fs:
             full[order[f.lo:f.hi]] = np.load(unit_paths(run_dir, f.month, n)[0])
         out[n] = full
     return out
+
+
+def guarded(cache: dict, fs: list[Fold], preds: dict[str, np.ndarray],
+            names: list[str]) -> tuple[dict[str, np.ndarray], pd.DataFrame]:
+    """Guard (src/models/guard.py) applied to each model in `names`, fold by fold.
+    Thresholds use the fold's training window [0, n_train) rows with a smile_resid target
+    (the rows smile_mlp is trained on). Returns {name -> name with _guard inserted before the
+    seed suffix: guarded predictions, original row order} and a table of thresholds and the
+    share of test rows with a smile on which the guard fires, per month and currency."""
+    X, order = cache["X"], np.asarray(cache["order"])
+    j_rv, j_atm = vm.FULL_COLS.index("rv_24h"), vm.FULL_COLS.index("baseline_atm_iv")
+    j_eth = vm.FULL_COLS.index("is_eth")
+    resid, smile_sorted = cache["smile_resid"], np.asarray(cache["smile_iv"])
+    smile = np.full(len(order), np.nan)
+    smile[order] = smile_sorted
+    fired = np.zeros(len(order), bool)
+    rows = []
+    for f in fs:
+        q_rv, q_atm = gd.thresholds(X[:f.n_train, j_rv], X[:f.n_train, j_atm],
+                                    np.isfinite(resid[:f.n_train]))
+        m = gd.mask(X[f.lo:f.hi, j_rv], X[f.lo:f.hi, j_atm], q_rv, q_atm)
+        fired[order[f.lo:f.hi]] = m
+        has_smile = np.isfinite(smile_sorted[f.lo:f.hi])
+        eth = X[f.lo:f.hi, j_eth] == 1
+        for cur, sel in (("BTC", ~eth), ("ETH", eth)):
+            s = sel & has_smile
+            rows.append({"month": f.month, "currency": cur, "q_rv": q_rv, "q_atm": q_atm,
+                         "rows_with_smile": int(s.sum()), "fired": int((m & s).sum()),
+                         "fired_share": float((m & s).sum() / max(1, s.sum()))})
+    out = {}
+    for n in names:
+        base, _, seed = n.rpartition("_s")
+        out[f"{base}_guard_s{seed}"] = gd.apply(preds[n], smile, fired)
+    return out, pd.DataFrame(rows)
 
 
 @dataclass
@@ -213,33 +259,46 @@ def driver(args) -> None:
     cache = load_cache(cache_dir)
     fs = folds(cache["t"])
     run_dir = STEP3_DIR / "runs" / run_key(data, args.max_train_rows)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "config.json").write_text(json.dumps(
-        {"signature": vm.signature(), "data": str(data), "data_key": data_key(data),
-         "embargo_ms": ev.EMBARGO_MS, "max_train_rows": args.max_train_rows}, indent=1))
-    names = [m.name for m in vm.all_models()]
-    print(f"run dir {run_dir}; {len(fs)} months x {len(names)} fits", flush=True)
+    abl_dir = STEP3_DIR / "runs" / run_key(data, args.max_train_rows, vm.ablation_signature())
+    for d, extra in ((run_dir, None), (abl_dir, vm.ablation_signature())):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text(json.dumps(
+            {"signature": vm.signature(), "ablation_signature": extra, "data": str(data),
+             "data_key": data_key(data), "embargo_ms": ev.EMBARGO_MS,
+             "max_train_rows": args.max_train_rows}, indent=1))
+    dirs = {m.name: run_dir for m in vm.all_models()}
+    dirs.update({m.name: abl_dir for m in vm.ablation_models()})
+    names = list(dirs)
+    print(f"run dirs {run_dir}, {abl_dir}; {len(fs)} months x {len(names)} fits", flush=True)
     for f in fs:
         for n in names:
-            if is_done(run_dir, f.month, n):
+            run_dir_n = dirs[n]
+            if is_done(run_dir_n, f.month, n):
                 print(f"{f.month} {n}: done, skipped", flush=True)
                 continue
             cmd = [sys.executable, "-u", "-m", "src.models.step3", "unit", "--cache", str(cache_dir),
-                   "--run-dir", str(run_dir), "--month", f.month, "--model", n]
+                   "--run-dir", str(run_dir_n), "--month", f.month, "--model", n]
             if args.max_train_rows is not None:
                 cmd += ["--max-train-rows", str(args.max_train_rows)]
             r = subprocess.run(cmd, cwd=REPO_ROOT)
             if r.returncode != 0:
                 sys.exit(f"{f.month} {n} failed (exit code {r.returncode}); rerun to resume")
-        fits = load_fits(run_dir)
+        fits = load_fits(run_dir, abl_dir)
         mf = fits[fits["month"] == f.month]
         print(f"== fold {f.month}: train window {f.n_train} rows, peak memory max "
               f"{mf['peak_mb'].max():.0f} MB ({mf.loc[mf['peak_mb'].idxmax(), 'model']})", flush=True)
-    fits = load_fits(run_dir)
+    fits = load_fits(run_dir, abl_dir)
     fits.to_csv(REPO_ROOT / "results" / "phase2_step3_fits.csv", index=False)
     print("\n== peak memory by fold (MB) ==")
     print(fits.pivot(index="month", columns="model", values="peak_mb").round(0).to_string())
-    preds = assemble(cache, fs, run_dir, names)
+    preds = assemble(cache, fs, dirs)
+    gpreds, gtab = guarded(cache, fs, preds, [n for n in names if n.startswith("smile_mlp_s")])
+    gtab.to_csv(REPO_ROOT / "results" / "phase2_guard_thresholds.csv", index=False,
+                float_format="%.6g")
+    print("\n== guard: thresholds and share of test rows (with a smile) where it fires ==")
+    print(gtab.round(4).to_string(index=False))
+    preds.update(gpreds)
+    names = names + list(gpreds)
     del cache
     df = pd.read_parquet(data, columns=ev.EVAL_COLS)
     df["currency"] = df["currency"].astype("category")

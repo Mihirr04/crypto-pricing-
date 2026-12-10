@@ -1,4 +1,4 @@
-# Phase 2, step 1: training dataset
+# Phase 2: training dataset, benchmarks, MLP vol correction
 
 One row per option trade. Target: our implied vol from the trade price minus a trailing ATM
 baseline. No model yet.
@@ -493,17 +493,130 @@ stressed month in the sample. A desk would not trust this correction in a vol ev
 regime guard (fall back to the smile when inputs leave their training range). Raw-IV MLP
 (`mlp_only`) is not competitive.
 
+## Step 4: ablation and fallback guard (added 2026-12-10, after the step 3 results)
+
+Both were specified after the step 3 results were seen. Same harness, same common rows
+(2,551,029 trades; adding the models changed no existing number). Run: `python -u -m
+src.models.step3` (resumes; the 91 step 3 fits were reused, 39 new fits). Files:
+`results/phase2_eval_mlp_vs_huberlin.csv`, `results/phase2_eval_huberlin_vs_ridge.csv`,
+`results/phase2_guard_thresholds.csv`, and new rows in every `results/phase2_eval_*.csv`.
+
+### Ablation: smile + linear model with Huber loss (`smile_huberlin`)
+
+**Question.** `smile_mlp` beat `smile_ridge`, but they differ in two ways: the MLP is nonlinear
+and is trained with Huber loss (by AdamW, with early stopping), ridge is linear least squares.
+Which one gives the gain?
+
+**Model** (`vol_models.ablation_models`): the step 3 MLP with no hidden layers,
+y_hat = y0 + w'z + b, minimizing mean Huber_1vp(y - y_hat). Everything else is identical to
+`smile_mlp`: the 14 inputs, training-only scaling, AdamW (lr 1e-3, weight decay 1e-4), batch
+4096, at most 30 epochs, patience 3 on the last 10% by time, seeds 0, 1, 2. So `smile_mlp` vs
+`smile_huberlin` isolates the nonlinearity, and `smile_huberlin` vs `smile_ridge` isolates the
+loss (plus the optimizer, early stopping and weight decay that come with it).
+
+**Seed rule with seeds on both sides** (`evaluation.gain_vs`): every MLP seed must beat every
+linear seed, and the mean gain must exceed 2 x sqrt(sd_mlp^2 + sd_lin^2), the seed std of one
+seed-vs-seed difference. With a single-seed reference (ridge) this is exactly the step 3 rule.
+
+**Fits.** Early stopping at 4 to 30 epochs (median 7). In the first fold (2025-12, 19k training
+rows, about 5 optimizer steps per epoch) two of three seeds hit the 30-epoch cap, so that fold is
+probably underfit: its MAE is 1.21 vp vs 1.17 for ridge. Every other fold stopped early.
+
+| model | MAE (vp) | median (vp) | MAE (coin) |
+|---|---|---|---|
+| trailing_smile | 1.573 | 0.762 | 5.84e-4 |
+| smile_ridge | 1.581 | 0.780 | 5.98e-4 |
+| smile_huberlin | 1.576 (0.003) | 0.768 (0.003) | 5.87e-4 |
+| smile_mlp | 1.450 (0.021) | 0.701 (0.004) | 5.51e-4 |
+
+| comparison | gain MAE (vp) | passes | gain median (vp) | passes | gain coin | passes |
+|---|---|---|---|---|---|---|
+| smile_mlp vs smile_huberlin | 0.125 | yes | 0.067 | yes | 3.7e-5 | yes |
+| smile_huberlin vs smile_ridge | 0.006 | no | 0.012 | yes | 1.0e-5 | yes |
+| (step 3) smile_mlp vs smile_ridge | 0.131 | yes | 0.079 | yes | 4.7e-5 | yes |
+
+- **The gain is the nonlinearity.** Of the MLP's 0.131 vp MAE gain over ridge, 0.006 vp (about
+  4%) comes with the Huber loss and 0.125 vp with the hidden layers. The MLP vs Huber-linear gain
+  passes the seed rule overall, for BTC and ETH in vol points, and in coin for BTC (ETH coin
+  fails, as it did vs ridge).
+- **No linear correction helps.** Least squares or Huber, a linear function of these 14 inputs
+  added to the smile is within 0.01 vp of the smile itself. The Huber version does slightly
+  better than ridge near ATM and on near OTM calls and slightly worse in the far wings (the
+  Huber loss down-weights large wing errors), which nets to almost nothing.
+- **By month,** MLP vs Huber-linear passes in exactly the months MLP vs smile passed:
+  2026-03 to 2026-11 on MAE and coin (median fails in 2026-09); not in the first three folds and
+  not in December (gain -0.47 vp).
+- **By bucket,** the MLP beats Huber-linear on MAE in every BTC moneyness bucket (0.08 to 0.24
+  vp) and in 4 of 7 ETH buckets; in coin the gain passes only in BTC (-0.5, 0.5].
+
+### Fallback guard (`src/models/guard.py`, `smile_mlp_guard`)
+
+**Not an out-of-sample test.** The guard was designed on 2026-12-10, after the step 3 results
+showed the MLP failing in December 2026. Its December numbers measure how well a rule chosen
+with knowledge of December fits December. The rest of the sample was also seen before the guard
+was chosen (step 3 reported all months), so no month here is a clean test of the guard.
+
+**Rule.** Per fold, q_rv and q_atm are the 99th percentiles of `rv_24h` and `baseline_atm_iv`
+over the fold's training rows with a target (BTC and ETH pooled, as the MLP is). A test trade
+uses the trailing smile if rv_24h > q_rv or baseline_atm_iv > q_atm, else `smile_mlp`. Missing
+inputs never fire it. Both inputs are trailing features known at trade time, so there is no
+lookahead. One setting only: the 99th percentile was not tuned. Post-processing, no refit; one
+guarded series per MLP seed.
+
+**When it fires** (share of test trades with a smile, `results/phase2_guard_thresholds.csv`):
+
+| test month | q_rv | q_atm | BTC | ETH |
+|---|---|---|---|---|
+| 2025-12 | 0.58 | 0.69 | 19% | 74% |
+| 2026-01 | 1.05 | 0.78 | 0% | 2% |
+| 2026-02 | 0.97 | 0.75 | 26% | 47% |
+| 2026-03 to 2026-10 | 1.63 to 1.68 | 0.91 to 1.12 | 0% | 0% |
+| 2026-11 | 1.63 | 0.90 | 1% | 3% |
+| 2026-12 | 1.63 | 0.92 | 49% | 25% |
+
+The early thresholds come from short, calm training windows (about 2 days of trades for 2025-12), so the guard
+fires on much of the next month. Once the February 2026 move is in the training window
+(from 2026-03 on) the thresholds jump and the guard fires only beyond February's levels. Pooling
+the currencies makes it fire more on ETH in the early folds (ETH ATM vol is higher).
+
+**Results (MAE vp / median vp; seed std of MAE in brackets)**
+
+| | trailing_smile | smile_mlp | smile_mlp_guard |
+|---|---|---|---|
+| all months | 1.573 / 0.762 | 1.450 (0.021) / 0.701 | **1.394** (0.002) / **0.695** |
+| all months, coin MAE | 5.84e-4 | 5.51e-4 | **5.15e-4** |
+| 2026-02 | 2.357 / 1.238 | 2.354 / 1.184 | **2.093** / **1.092** |
+| 2026-11 | 2.058 / 1.022 | **1.771** / **0.832** | 1.784 / 0.833 |
+| 2026-12 BTC | 5.183 / 2.378 | 5.789 (0.317) / 2.765 | **5.082** (0.030) / 2.382 |
+| 2026-12 ETH | 5.040 / 2.190 | 4.913 (0.026) / 2.027 | **4.849** (0.015) / **2.004** |
+
+- **The guard removes the December failure** on these numbers: BTC goes from 0.61 vp worse than
+  the smile to 0.10 vp better, the -2.4 vp bias returns to the smile's -0.95, and the seed spread
+  shrinks tenfold. Not out of sample (above).
+- **It also helps in February 2026,** where it beats both its parts: on the trades where it fires
+  the smile beats the MLP, and on the rest the MLP beats the smile. February did not motivate the
+  rule, but it was seen before the rule was chosen.
+- **Elsewhere it changes almost nothing:** it never fires from March to October, costs 0.013 vp
+  in November, and in 2025-12 and 2026-01 the MLP was about equal to the smile anyway.
+- **Overall gain over the unguarded MLP is 0.056 vp MAE,** almost all from February and
+  December. A fair forward test needs stressed months after 2026-12-10, with the rule frozen
+  as it is now.
+
 ## Weak points (as an interviewer would see them)
 - **The flat-ATM target is mostly the smile shape.** Step 2 makes this concrete: a trailing
   parabola removes 76% of the flat baseline's MAE. A neural network should be judged against the
   trailing smile, and the smile residual (`smile_resid`) is the more honest target for a
   "correction" model. Step 3 trains on `smile_resid` for this reason.
-- **The step 3 gain is small and fails in stress.** About 0.06 vp at the median, well inside
+- **The step 3 gain is small and fails in stress (without the guard).** About 0.06 vp at the median, well inside
   the 0.3 to 0.5 vp half-spread near ATM, and negative in December 2026. Only one stressed month
   is in the test sample, so the stress result rests on 9 days.
 - **The MLP-vs-smile seed test per month was added after the results were seen** (the
   pre-registered test was MLP vs ridge). It uses the same rule, but it is post hoc.
-- **No ablation:** MLP vs ridge mixes nonlinearity and loss (Huber vs least squares).
+- **The ablation and the guard were both specified after seeing the step 3 results.** The
+  ablation's conclusion (the gain is nonlinear) does not depend on that; the guard's numbers do,
+  and none of them is an out-of-sample test.
+- **The first Huber-linear fold is probably underfit** (30-epoch cap on 19k rows). It is one of
+  13 months and does not change the ablation's conclusion.
 - **Trade prices carry the bid/ask spread.** Taker direction captures its sign, not its size.
 - **The OTM filter uses our own F,** so near the money a forward error can move a trade across
   the ATM line (a 2 bps error moves k by 0.0002).

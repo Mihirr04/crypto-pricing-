@@ -1,0 +1,91 @@
+grouping,metric,ref,model,ref_mae_vp,mean_mae_vp,seed_std,ref_seed_std,gain_mean,gain_min,exceeds_seed_noise,ref_medae_vp,mean_medae_vp,ref_mae_coin,mean_mae_coin,currency,month,m_bucket
+overall,mae_vp,smile_ridge,smile_huberlin,1.58147,1.57583,0.0032841,0,0.00564031,0.00222271,False,,,,,,,
+overall,medae_vp,smile_ridge,smile_huberlin,,,0.0031086,0,0.0119087,0.0089215,True,0.78024,0.768331,,,,,
+overall,mae_coin,smile_ridge,smile_huberlin,,,1.80754e-06,0,1.04882e-05,9.18188e-06,True,,,0.000597745,0.000587257,,,
+currency,mae_vp,smile_ridge,smile_huberlin,1.54242,1.53579,0.0031101,0,0.00663213,0.00339649,True,,,,,BTC,,
+currency,mae_vp,smile_ridge,smile_huberlin,1.71817,1.716,0.00389336,0,0.00216756,-0.00188714,False,,,,,ETH,,
+currency,medae_vp,smile_ridge,smile_huberlin,,,0.00341634,0,0.0116784,0.00818694,True,0.749413,0.737735,,,BTC,,
+currency,medae_vp,smile_ridge,smile_huberlin,,,0.00243395,0,0.0142033,0.0114412,True,0.896683,0.88248,,,ETH,,
+currency,mae_coin,smile_ridge,smile_huberlin,,,2.11794e-06,0,1.08247e-05,9.25352e-06,True,,,0.000619212,0.000608388,BTC,,
+currency,mae_coin,smile_ridge,smile_huberlin,,,7.39721e-07,0,9.30996e-06,8.83647e-06,True,,,0.000522579,0.000513269,ETH,,
+month,mae_vp,smile_ridge,smile_huberlin,1.17142,1.20569,0.0306153,0,-0.0342757,-0.0652773,False,,,,,,2025-12,
+month,mae_vp,smile_ridge,smile_huberlin,0.995857,0.99701,0.00162425,0,-0.00115344,-0.00221854,False,,,,,,2026-01,
+month,mae_vp,smile_ridge,smile_huberlin,2.37009,2.35868,0.000418384,0,0.0114094,0.0110721,True,,,,,,2026-02,
+month,mae_vp,smile_ridge,smile_huberlin,1.39664,1.36338,0.000569637,0,0.0332583,0.0326612,True,,,,,,2026-03,
+month,mae_vp,smile_ridge,smile_huberlin,1.05318,1.03999,0.000432561,0,0.013186,0.012852,True,,,,,,2026-04,
+month,mae_vp,smile_ridge,smile_huberlin,0.974857,0.967447,0.000109793,0,0.00740931,0.00731058,True,,,,,,2026-05,
+month,mae_vp,smile_ridge,smile_huberlin,1.54743,1.54486,7.64018e-05,0,0.00256411,0.00247605,True,,,,,,2026-06,
+month,mae_vp,smile_ridge,smile_huberlin,0.909187,0.891969,0.00024984,0,0.017218,0.0169312,True,,,,,,2026-07,
+month,mae_vp,smile_ridge,smile_huberlin,1.57336,1.56789,0.000469235,0,0.00546603,0.00492495,True,,,,,,2026-08,
+month,mae_vp,smile_ridge,smile_huberlin,1.27135,1.26417,0.00010693,0,0.0071794,0.007074,True,,,,,,2026-09,
+month,mae_vp,smile_ridge,smile_huberlin,1.30969,1.30276,7.03245e-05,0,0.00692958,0.00685239,True,,,,,,2026-10,
+month,mae_vp,smile_ridge,smile_huberlin,2.06511,2.0554,0.000115312,0,0.0097015,0.00957347,True,,,,,,2026-11,
+month,mae_vp,smile_ridge,smile_huberlin,5.14613,5.14934,0.00086024,0,-0.00321109,-0.00403743,False,,,,,,2026-12,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.0300192,0,-0.0349605,-0.0578506,False,0.717076,0.752037,,,,2025-12,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.0025218,0,0.00231437,0.000814199,False,0.553953,0.551639,,,,2026-01,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000728711,0,0.0140834,0.0132427,True,1.25282,1.23874,,,,2026-02,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.00105541,0,0.0503372,0.0491185,True,0.784979,0.734642,,,,2026-03,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000553481,0,0.0252847,0.0248747,True,0.614851,0.589566,,,,2026-04,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000471774,0,0.0150397,0.014567,True,0.603077,0.588037,,,,2026-05,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000844075,0,0.00490714,0.00398275,True,0.823711,0.818804,,,,2026-06,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.00123952,0,0.0260849,0.0247712,True,0.572152,0.546067,,,,2026-07,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000912497,0,0.0129468,0.0119036,True,0.780302,0.767355,,,,2026-08,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000237734,0,0.0138925,0.013753,True,0.715527,0.701635,,,,2026-09,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000515497,0,0.0159362,0.0155885,True,0.761667,0.745731,,,,2026-10,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.000543453,0,0.0227391,0.0222878,True,1.04217,1.01943,,,,2026-11,
+month,medae_vp,smile_ridge,smile_huberlin,,,0.00189298,0,-0.00513903,-0.00639153,False,2.34636,2.3515,,,,2026-12,
+month,mae_coin,smile_ridge,smile_huberlin,,,1.65306e-05,0,-1.65159e-05,-2.93297e-05,False,,,0.000415609,0.000432125,,2025-12,
+month,mae_coin,smile_ridge,smile_huberlin,,,4.2276e-07,0,6.5225e-06,6.25585e-06,True,,,0.000377055,0.000370533,,2026-01,
+month,mae_coin,smile_ridge,smile_huberlin,,,8.04338e-07,0,1.28552e-05,1.20763e-05,True,,,0.000869126,0.000856271,,2026-02,
+month,mae_coin,smile_ridge,smile_huberlin,,,1.00693e-06,0,3.38679e-05,3.29159e-05,True,,,0.000500782,0.000466914,,2026-03,
+month,mae_coin,smile_ridge,smile_huberlin,,,2.57365e-07,0,1.76374e-05,1.73417e-05,True,,,0.000359918,0.000342281,,2026-04,
+month,mae_coin,smile_ridge,smile_huberlin,,,3.45773e-07,0,1.10262e-05,1.07587e-05,True,,,0.000337899,0.000326872,,2026-05,
+month,mae_coin,smile_ridge,smile_huberlin,,,2.44588e-07,0,7.97854e-06,7.71853e-06,True,,,0.0005474,0.000539421,,2026-06,
+month,mae_coin,smile_ridge,smile_huberlin,,,5.15019e-07,0,1.39566e-05,1.34813e-05,True,,,0.000330361,0.000316404,,2026-07,
+month,mae_coin,smile_ridge,smile_huberlin,,,9.86782e-07,0,9.8561e-06,9.22892e-06,True,,,0.000570625,0.000560769,,2026-08,
+month,mae_coin,smile_ridge,smile_huberlin,,,8.95511e-08,0,1.19609e-05,1.186e-05,True,,,0.000356393,0.000344432,,2026-09,
+month,mae_coin,smile_ridge,smile_huberlin,,,1.64985e-07,0,9.54393e-06,9.35347e-06,True,,,0.00040928,0.000399736,,2026-10,
+month,mae_coin,smile_ridge,smile_huberlin,,,2.88098e-07,0,1.16192e-05,1.13382e-05,True,,,0.000712986,0.000701366,,2026-11,
+month,mae_coin,smile_ridge,smile_huberlin,,,7.42821e-07,0,6.29383e-06,5.45173e-06,True,,,0.00281733,0.00281104,,2026-12,
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.03956,1.01552,0.00421493,0,0.0240385,0.0192033,True,,,,,BTC,,"(-0.2, 0.2]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.16088,1.18668,0.0140399,0,-0.0257997,-0.0419924,False,,,,,BTC,,"(-0.5, -0.2]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.7225,1.77461,0.0119493,0,-0.0521033,-0.0658598,False,,,,,BTC,,"(-1.0, -0.5]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,3.78365,3.79191,0.00202685,0,-0.00825294,-0.0105853,False,,,,,BTC,,"(-inf, -1.0]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.14167,1.09546,0.00792007,0,0.0462103,0.0382092,True,,,,,BTC,,"(0.2, 0.5]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.61668,1.59743,0.00388553,0,0.0192433,0.0147855,True,,,,,BTC,,"(0.5, 1.0]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,3.40439,3.44298,0.0190222,0,-0.038582,-0.0529879,False,,,,,BTC,,"(1.0, inf]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.37947,1.34049,0.00679856,0,0.0389746,0.0337132,True,,,,,ETH,,"(-0.2, 0.2]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.34971,1.34851,0.00530539,0,0.00119644,-0.00435132,False,,,,,ETH,,"(-0.5, -0.2]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.66315,1.71259,0.00810331,0,-0.0494475,-0.0541901,False,,,,,ETH,,"(-1.0, -0.5]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,3.40996,3.45626,0.0229259,0,-0.0463068,-0.0725758,False,,,,,ETH,,"(-inf, -1.0]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.28895,1.24692,0.00598372,0,0.0420348,0.0372953,True,,,,,ETH,,"(0.2, 0.5]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,1.48206,1.48303,0.0104114,0,-0.000972223,-0.012972,False,,,,,ETH,,"(0.5, 1.0]"
+currency+m_bucket,mae_vp,smile_ridge,smile_huberlin,2.99643,3.05551,0.0306722,0,-0.0590786,-0.0940352,False,,,,,ETH,,"(1.0, inf]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00450686,0,0.020192,0.0158833,True,0.568152,0.54796,,,BTC,,"(-0.2, 0.2]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0201218,0,-0.0174668,-0.0407014,False,0.661992,0.679459,,,BTC,,"(-0.5, -0.2]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0155387,0,-0.0372957,-0.0552348,False,0.991296,1.02859,,,BTC,,"(-1.0, -0.5]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00426221,0,0.00611488,0.00150418,False,2.12075,2.11464,,,BTC,,"(-inf, -1.0]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00742459,0,0.0388712,0.031384,True,0.631611,0.59274,,,BTC,,"(0.2, 0.5]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00572022,0,0.00687967,0.000884831,False,0.894298,0.887418,,,BTC,,"(0.5, 1.0]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0202104,0,-0.0388555,-0.0553999,False,1.71076,1.74962,,,BTC,,"(1.0, inf]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00788854,0,0.0411178,0.0352044,True,0.830011,0.788893,,,ETH,,"(-0.2, 0.2]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0107157,0,0.0189676,0.00946182,False,0.75445,0.735483,,,ETH,,"(-0.5, -0.2]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00819795,0,-0.025521,-0.0349779,False,0.945568,0.971089,,,ETH,,"(-1.0, -0.5]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0312732,0,-0.0313097,-0.0672796,False,1.95332,1.98463,,,ETH,,"(-inf, -1.0]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.00695328,0,0.0400809,0.03505,True,0.72099,0.680909,,,ETH,,"(0.2, 0.5]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0148627,0,-0.00844223,-0.0253628,False,0.799794,0.808236,,,ETH,,"(0.5, 1.0]"
+currency+m_bucket,medae_vp,smile_ridge,smile_huberlin,,,0.0290277,0,-0.0630794,-0.0960653,False,1.54909,1.61216,,,ETH,,"(1.0, inf]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,4.28027e-06,0,2.0204e-05,1.54824e-05,True,,,0.000701861,0.000681657,BTC,,"(-0.2, 0.2]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,1.03787e-05,0,-1.46167e-05,-2.65067e-05,False,,,0.000620244,0.00063486,BTC,,"(-0.5, -0.2]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,4.60134e-06,0,-1.50069e-05,-2.0307e-05,False,,,0.000536753,0.00055176,BTC,,"(-1.0, -0.5]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,3.54151e-07,0,-1.58153e-06,-1.87488e-06,False,,,0.000448701,0.000450282,BTC,,"(-inf, -1.0]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,5.7602e-06,0,3.54615e-05,3.00067e-05,True,,,0.000667227,0.000631766,BTC,,"(0.2, 0.5]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,4.66353e-07,0,1.25035e-05,1.20224e-05,True,,,0.000574791,0.000562287,BTC,,"(0.5, 1.0]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,5.26099e-07,0,-1.56273e-06,-2.15684e-06,False,,,0.00047077,0.000472333,BTC,,"(1.0, inf]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,4.08886e-06,0,2.41925e-05,2.1498e-05,True,,,0.000633869,0.000609677,ETH,,"(-0.2, 0.2]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,1.27751e-06,0,4.53125e-06,3.05675e-06,True,,,0.000540991,0.00053646,ETH,,"(-0.5, -0.2]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,8.07492e-06,0,-1.47084e-05,-2.37358e-05,False,,,0.000448345,0.000463053,ETH,,"(-1.0, -0.5]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,5.91641e-06,0,-7.29475e-06,-1.40804e-05,False,,,0.000356853,0.000364147,ETH,,"(-inf, -1.0]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,3.06177e-06,0,2.66717e-05,2.45785e-05,True,,,0.000585999,0.000559327,ETH,,"(0.2, 0.5]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,2.03322e-06,0,5.93242e-06,3.58484e-06,True,,,0.000480366,0.000474433,ETH,,"(0.5, 1.0]"
+currency+m_bucket,mae_coin,smile_ridge,smile_huberlin,,,3.4874e-06,0,-6.51904e-06,-1.05088e-05,False,,,0.00039008,0.000396599,ETH,,"(1.0, inf]"

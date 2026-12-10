@@ -6,7 +6,7 @@ The plan has four phases, built in order:
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Black-76 baseline and data quality: pricing, Greeks, IV solver, cleaning, vol surface | **Done** (SVI fit deferred) |
-| 2 | Neural network vol correction: PyTorch MLP on market IV minus baseline IV | Planned |
+| 2 | Neural network vol correction: PyTorch MLP on market IV minus baseline IV | **Done** |
 | 3 | Toxic-flow classifier: markout labels, XGBoost vs logistic regression, SHAP | Planned |
 | 4 | Market-making simulator: event-driven replay, toxic-flow spread widening, delta hedging, fees | Planned |
 
@@ -167,20 +167,84 @@ No-arbitrage checks, model-free, on the quotes:
 - The forward for options without a listed future (daily and weekly expiries) is Deribit's
   synthetic underlying, taken as given.
 
-## Phases 2 to 4 (planned)
-Not started. Decisions already recorded in `docs/data_notes.md`: Phase 2 targets our own Black-76
-IV recomputed from trade prices (not Deribit's mark IV); Phase 3 markout horizons 10 s, 60 s and
-5 min (1 s dropped for perpetual staleness), with halts excluded; Phase 4 replays only contiguous
-stretches of covered quote slots.
+## Phase 2: neural network vol correction
+
+Full write-up, with every table: `docs/phase2_dataset.md`. Code: `src/features/`, `src/models/`.
+
+**Task.** Predict the implied vol of each option trade (our Black-76 IV from the trade price,
+OTM only) from information available before the trade. Dataset: 3.78M BTC and ETH trades,
+2025-11-28 to 2026-12-09. Evaluation: expanding walk-forward by calendar month with a 1-day
+embargo, 13 test months (2025-12 to 2026-12, December 1 to 9 only), all models compared on the
+same 2,551,029 trades where every model has a prediction. Errors in vol points (vp), and in coin
+via Black-76 at the predicted vol.
+
+**Models**
+- `flat_atm`: the trailing 1-hour ATM IV of the expiry, flat across strikes.
+- `trailing_smile`: a parabola in k = ln(K/F) fitted to the same expiry's trades in the last
+  hour, evaluated at the trade's k. Not fitted on the training folds. This is the bar.
+- `smile_ridge`, `smile_huberlin`, `smile_mlp`: the smile plus a learned correction from 14
+  inputs (moneyness, T, ATM IV, the smile's coefficients, 24 h realized vol, 25-delta risk
+  reversal, taker direction, currency, missing flags). Ridge is least squares; `smile_huberlin`
+  is linear with Huber loss; `smile_mlp` has 3 hidden layers (64-64-32) with Huber loss. Both
+  Huber models are trained identically (AdamW, early stopping on the last 10% of the training
+  window by time, seeds 0, 1, 2). Hyperparameters fixed before any test result.
+- `mlp_only`: the same MLP on raw IV without the smile.
+- `smile_mlp_guard`: `smile_mlp`, falling back to the smile when 24 h realized vol or ATM IV is
+  above the 99th percentile of that fold's training data. **Designed after seeing the December
+  2026 result; its numbers are not out of sample.**
+
+**Results (all 13 months; MLP rows are the mean over 3 seeds)**
+
+| model | MAE (vp) | median abs error (vp) | MAE (coin) |
+|---|---|---|---|
+| flat_atm | 6.69 | 2.71 | 1.76e-3 |
+| trailing_smile | 1.57 | 0.76 | 5.84e-4 |
+| smile_ridge | 1.58 | 0.78 | 5.98e-4 |
+| smile_huberlin | 1.58 | 0.77 | 5.87e-4 |
+| smile_mlp | 1.45 | 0.70 | 5.51e-4 |
+| mlp_only | 2.53 | 1.12 | 1.06e-3 |
+| smile_mlp_guard (not out of sample) | 1.39 | 0.70 | 5.15e-4 |
+
+- **A trailing smile does most of the work.** It cuts the flat-ATM error by 76%.
+- **The MLP beats the smile by about 8%** in MAE and median vol error (6% in coin). A gain
+  "exceeds seed variation" only if every seed wins and the mean gain is more than 2 seed std;
+  the MLP's gain over ridge and over the Huber-linear model passes this overall and for both
+  currencies in vol points.
+- **The gain is nonlinear.** Linear corrections, by least squares or Huber loss, are within
+  0.01 vp of the smile. Of the MLP's 0.131 vp gain over ridge, 0.006 vp comes with the Huber
+  loss and 0.125 vp with the hidden layers.
+- **The gain is small and not uniform.** At the median it is 0.06 vp, while half the bid/ask
+  spread near ATM is 0.3 to 0.5 vp (live quotes, 2026-11-28 to 2026-12-09). It appears only
+  once the training window passes about 1M trades (from March 2026), is larger for BTC than
+  ETH, and in coin terms is concentrated near the money.
+- **It fails in stress.** In December 2026 (the 3 to 5 December vol event) the BTC MLP is worse
+  than the smile, 5.79 vs 5.18 vp MAE, with a -2.4 vp bias. The guard brings BTC December to
+  5.08 vp, but it was designed with that month in view.
+- **Without the smile the MLP is not competitive** (`mlp_only`, 61% worse than the smile).
+
+**Limitations of Phase 2**
+- One stressed month in the test sample, and only 9 days of it; the guard needs a forward test.
+- Trade IVs carry bid/ask bounce; the target is noisy at the scale of the gain.
+- The ablation, the guard and a per-month MLP-vs-smile test were all specified after the step 3
+  results were seen (the pre-registered test was MLP vs ridge).
+- Coverage: models are compared on 75% of BTC and 51% of ETH test trades (where a trailing
+  smile and ATM baseline exist); quiet periods and wings are under-represented.
+
+## Phases 3 and 4 (planned)
+Not started. Decisions already recorded in `docs/data_notes.md`: Phase 3 markout horizons 10 s,
+60 s and 5 min (1 s dropped for perpetual staleness), with halts excluded; Phase 4 replays only
+contiguous stretches of covered quote slots.
 
 ## Repository layout
     src/collect/   collector, backfill, health check, coverage and status
     src/db/        schema and connection helpers
     src/clean/     backfill audit, quote cleaning filters
     src/pricing/   Black-76, implied vol, vol surface diagnostics
+    src/features/  Phase 2 forward, trade-IV dataset, trailing features
+    src/models/    Phase 2 evaluation harness, ridge/linear/MLP models, walk-forward run, guard
     scripts/       validation and plotting scripts that write results/
-    tests/         pytest (pricing, Greeks, solver, cleaning, surface, collector helpers)
-    docs/          data collection, audit, data notes, vol surface
+    tests/         pytest (pricing, Greeks, solver, cleaning, surface, collector helpers, Phase 2)
+    docs/          data collection, audit, data notes, vol surface, Phase 2
     results/       tables and plots referenced above
 
 ## Reproduce
@@ -200,5 +264,11 @@ Phase 1 results:
     .venv\Scripts\python.exe -m src.clean.filters --date 2026-12-09
     .venv\Scripts\python.exe -m scripts.plot_vol_surface --date 2026-12-09
     .venv\Scripts\python.exe -m scripts.check_strike_arbitrage
+
+Phase 2 results (the dataset build reads the backfilled trades and bars):
+
+    .venv\Scripts\python.exe -m src.features.vol_dataset --start 2025-11-28 --end 2026-12-09
+    .venv\Scripts\python.exe -m scripts.noise_floor
+    .venv\Scripts\python.exe -u -m src.models.step3     # walk-forward fits (resumable), guard, evaluation
 
 Results depend on the quotes in your own database, since quotes cannot be backfilled.

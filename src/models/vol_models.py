@@ -207,14 +207,15 @@ class RidgeModel(_Base):
 
 
 class MLPModel(_Base):
-    """MLP with HIDDEN SiLU layers, Huber loss (delta HUBER_DELTA_VP) on y - mean(y), AdamW.
+    """MLP with `hidden` SiLU layers (default HIDDEN; hidden=() is a linear model), Huber loss (delta HUBER_DELTA_VP) on y - mean(y), AdamW.
     Validation = last VAL_FRACTION of the training rows by time; stop after PATIENCE epochs
     without improvement in validation loss, restore the best weights. Seed fixes the initial
     weights and the shuffling."""
 
-    def __init__(self, name: str, residual: bool, cols: list[str], seed: int):
+    def __init__(self, name: str, residual: bool, cols: list[str], seed: int,
+                 hidden: tuple[int, ...] = HIDDEN):
         super().__init__(name, residual, cols)
-        self.seed = seed
+        self.seed, self.hidden = seed, tuple(hidden)
 
     def _fit_rows(self, X, target, rows):
         import torch
@@ -237,7 +238,7 @@ class MLPModel(_Base):
         del off
         torch.manual_seed(self.seed)
         layers, d = [], Z.shape[1]
-        for h in HIDDEN:
+        for h in self.hidden:
             layers += [torch.nn.Linear(d, h), torch.nn.SiLU()]
             d = h
         layers.append(torch.nn.Linear(d, 1))
@@ -286,6 +287,20 @@ def signature() -> str:
     """Hyperparameters as text, for evaluation checkpoint keys."""
     return repr((CLIP, RIDGE_ALPHA, HIDDEN, HUBER_DELTA_VP, LR, WEIGHT_DECAY, BATCH, MAX_EPOCHS,
                  PATIENCE, VAL_FRACTION, SEEDS, FULL_COLS, NO_SMILE_COLS))
+
+
+def ablation_signature() -> str:
+    """Hyperparameters of the ablation models: the MLP settings with no hidden layers."""
+    return repr(("huberlin", (), HUBER_DELTA_VP, LR, WEIGHT_DECAY, BATCH, MAX_EPOCHS, PATIENCE,
+                 VAL_FRACTION, SEEDS, FULL_COLS))
+
+
+def ablation_models() -> list:
+    """Phase 2 ablation, added after the step 3 results: smile + linear correction trained
+    exactly like smile_mlp (Huber loss, AdamW, early stopping, same seeds) but with no hidden
+    layers. Math: y_hat = y0 + w'z + b, minimizing mean Huber_delta(y - y_hat). smile_mlp vs
+    this isolates the nonlinearity; this vs smile_ridge isolates the loss (and optimizer)."""
+    return [MLPModel(f"smile_huberlin_s{s}", True, FULL_COLS, s, hidden=()) for s in SEEDS]
 
 
 def all_models() -> list:

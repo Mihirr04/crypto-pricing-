@@ -75,6 +75,23 @@ def test_seed_aggregation_and_gain_criterion():
     assert ev.seed_family("smile_mlp_s12") == "smile_mlp" and ev.seed_family("flat_atm") == "flat_atm"
 
 
+def test_gain_criterion_with_seeded_reference():
+    # ref with 3 seeds: every better seed must beat every ref seed; noise = hypot of seed stds.
+    tab = pd.DataFrame({"model": ["lin_s0", "lin_s1", "lin_s2", "mlp_s0", "mlp_s1", "mlp_s2"],
+                        "mae_vp": [1.00, 1.02, 1.01, 0.90, 0.92, 0.91]})
+    g = ev.gain_vs(tab, [], "mlp", "lin").iloc[0]
+    assert g["ref_mae_vp"] == pytest.approx(1.01) and g["gain_mean"] == pytest.approx(0.10)
+    assert g["gain_min"] == pytest.approx(1.00 - 0.92)
+    assert g["ref_seed_std"] == pytest.approx(0.01) and bool(g["exceeds_seed_noise"])
+    tab.loc[tab["model"] == "lin_s0", "mae_vp"] = 0.915                 # one ref seed beats one mlp seed
+    assert not bool(ev.gain_vs(tab, [], "mlp", "lin").iloc[0]["exceeds_seed_noise"])
+    # Large ref seed spread: all pairs positive but mean gain < 2 * hypot(sd_b, sd_r).
+    tab = pd.DataFrame({"model": ["lin_s0", "lin_s1", "lin_s2", "mlp_s0", "mlp_s1", "mlp_s2"],
+                        "mae_vp": [0.93, 1.03, 1.13, 0.90, 0.91, 0.92]})
+    g = ev.gain_vs(tab, [], "mlp", "lin").iloc[0]
+    assert g["gain_min"] > 0 and not bool(g["exceeds_seed_noise"])
+
+
 def test_checkpoint_resume_gives_identical_results(tmp_path):
     t = [ms("2026-01-10")] * 2 + [ms("2026-02-10")] * 2 + [ms("2026-03-10")] * 2
     df = pd.DataFrame({"trade_id": range(6), "currency": ["BTC", "ETH"] * 3, "t": t, "K": 100.0,
