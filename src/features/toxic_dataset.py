@@ -65,6 +65,12 @@ def buckets(k: np.ndarray, T: np.ndarray) -> tuple[pd.Series, pd.Series]:
     return m, tb
 
 
+def is_otm(K: np.ndarray, F: np.ndarray, is_call: np.ndarray) -> np.ndarray:
+    """Out of the money at forward F: call K >= F, put K < F (ATM, K = F, counts as an OTM call)."""
+    K, F, is_call = np.asarray(K, float), np.asarray(F, float), np.asarray(is_call, bool)
+    return np.where(is_call, K >= F, K < F)
+
+
 def exclusion_reason(tr: pd.DataFrame) -> np.ndarray:
     """First failed on-book filter per trade: block, combo, liquidation, post_expiry; '' = on-book."""
     r = np.full(len(tr), "", dtype=object)
@@ -95,7 +101,7 @@ def prepare(trades: pd.DataFrame, perp, futs) -> pd.DataFrame:
                                         fw["basis_age_ms"].to_numpy() + 1)
     df["perp0"], df["perp_age_ms"] = fw["perp"].to_numpy(), fw["perp_age_ms"].to_numpy() + 1
     df["k"] = np.log(df["K"] / df["F0"])
-    df["otm"] = np.where(df["is_call"], df["K"] >= df["F0"], df["K"] < df["F0"])
+    df["otm"] = is_otm(df["K"], df["F0"], df["is_call"])
     for name, w in RET_WINDOWS.items():
         p_then, _ = asof(*perp, t - w)
         df[f"perp_ret_{name}"] = np.log(df["perp0"] / p_then)

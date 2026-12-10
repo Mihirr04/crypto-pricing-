@@ -1,5 +1,8 @@
 # Phase 3, step 1: toxic-flow dataset
 
+The trade-level dataset is described first; the v1 modelling tables built from it (OTM only,
+perp-trade filter, order-level rows, walk-forward splits) are in "v1 modelling dataset" below.
+
 One row per option trade: markout labels at 10 s, 60 s and 5 min, and features known strictly
 before the trade. No model yet.
 
@@ -218,9 +221,9 @@ alone is missing for 20% of BTC and 43% of ETH trades), `secs_since_last` 0.7%, 
 - **The half-spread threshold for ITM options is probably too small.** It is the IV half-spread
   of OTM quotes times vega. ITM coin spreads on Deribit are often set by the coin tick and by
   hedging cost rather than by the IV spread, and deep ITM vega is small while the markout is
-  driven by delta. So ITM trades are labelled toxic far more often (18% vs 3% at 10 s). Check
-  before Phase 3 modelling: compare vega x h with the quoted coin half-spread of ITM options
-  on the live quotes, or model OTM trades only.
+  driven by delta. So ITM trades are labelled toxic far more often (18% vs 3% at 10 s).
+  **v1 decision: model OTM trades only** (below); ITM rows are kept aside, the threshold is
+  unchanged and still unvalidated for ITM.
 - **The half-spread table comes from 11 days of quotes,** including the 3 to 5 December vol
   event, and is applied to 12 months. If spreads were tighter in calm months, the threshold is
   too high there and toxic rates are understated.
@@ -231,7 +234,7 @@ alone is missing for 20% of BTC and 43% of ETH trades), `secs_since_last` 0.7%, 
   live period (data_notes.md, "Validation plan") is not done yet.
 - **No perpetual-coverage filter at t + N.** data_notes.md planned one; this step stores the
   perpetual's age at t + N (`perp_age_end_<N>_ms`) but does not filter on it. The theta-only
-  windows above are the visible effect at 10 s.
+  windows above are the visible effect at 10 s. **v1: filtered** (below).
 - **Flow imbalance is signed by taker side only,** not by delta. Buying a put and buying a call
   both count as +1, though they are opposite bets on the forward, which is what these markouts
   measure. A delta-signed flow feature is the obvious next candidate.
@@ -239,7 +242,8 @@ alone is missing for 20% of BTC and 43% of ETH trades), `secs_since_last` 0.7%, 
   produces several rows with the same t and very similar labels (18% of rows share their
   millisecond with another trade); they are not independent
   samples, and a random split would leak. Walk-forward splits by time (as in Phase 2) avoid
-  that, but the effective sample size is smaller than the row count.
+  that, but the effective sample size is smaller than the row count. **v1: grouped into
+  order-level rows** (below).
 
 ## Bugs found while building
 
@@ -248,3 +252,139 @@ alone is missing for 20% of BTC and 43% of ETH trades), `secs_since_last` 0.7%, 
   so every halt was placed in January 1970. Fixed with an explicit unit and a regression test;
   the dataset was rebuilt. The first build's summary tables (base rates, markout quantiles) were
   seen before the fix; no parameter was changed because of them.
+
+## v1 modelling dataset (decisions of 2026-12-10, after reviewing step 1)
+
+Build: `python -m src.features.toxic_orders` (`src/features/toxic_orders.py`, tests in
+`tests/test_toxic_orders.py`), from `data/phase3/toxic_dataset.parquet` and the per-currency build
+files (for the order-size pool). No database access, no new parameters on the labels. Outputs
+(gitignored): `data/phase3/toxic_orders_otm.parquet` (the modelling table) and
+`data/phase3/toxic_orders_itm.parquet` (kept, unused). Reports: `results/phase3_v1_*.csv`.
+
+**These decisions were made after seeing the step 1 base rates** (they respond to the weak points
+above), so they are post-hoc filters, not pre-registered ones. None of them changes the label
+definition, the half-spread table or the staleness limit. No model has been fitted.
+
+### Decisions and reasons
+
+1. **OTM only** (call K >= F0, put K < F0, F0 at t-; one function, `is_otm`, used by the build and
+   the split). Reason: the threshold (IV half-spread x vega) was measured on OTM quotes, and for
+   ITM options it is probably too small (ITM toxic rate 18% vs 3% at 10 s), so ITM labels mix
+   information with a mis-sized threshold. ITM rows go to a separate table, unused until the
+   threshold is checked against quoted ITM coin spreads. The threshold itself is not changed.
+2. **Perp-trade filter.** Per horizon, a label is kept only if the perpetual traded in [t, t + N]:
+   tau_N = last perpetual trade at or before t + N (the price F_N uses), kept iff tau_N >= t, i.e.
+   `perp_age_end_N_ms <= N`. Reason: without a perpetual trade F_N = F0 and the markout is theta
+   only, positive for every sell and negative for every buy. Such a label says nothing about
+   information. A window where the perpetual traded at an unchanged price is kept (that is a real
+   observation of no move); this is why the loss below (10.2% at 10 s) is smaller than the 14.9%
+   "F_N = F0" share reported above.
+3. **Primary horizon 60 s; 10 s and 5 min are robustness checks.** Reason: 10 s loses 10% of its
+   labels to the filter (14% for ETH) and is closest to the trade-time noise (same-ms fills,
+   1 s bar granularity); 5 min carries the most forward noise relative to the fixed threshold
+   (base rate 16% under a random-walk-like widening). 60 s keeps 99.5% of labels and is the
+   horizon a market maker would re-quote over.
+4. **Order-level rows.** Deribit's public trades carry no order id, so an order is the set of
+   trades with the same (currency, instrument, t to the ms, taker side). Reason: fills of one
+   aggressive order share t, features and label window; as separate rows they inflate the sample
+   and overweight sweeps. Verified on the data: within every multi-fill group all features, F0, k,
+   T, label availability and half-spread are identical; only the fill IV differs (sweeps through
+   several price levels, 11,210 of 246,009 groups in the full population). Order row:
+   - amount A = sum a_i; price = VWAP; markout_N = sum a_i m_i / A and half-spread
+     = sum a_i h_i / A (fill-weighted, coin per contract); toxic_N = markout_N > half-spread.
+     This is the trade-level rule applied to the order as a whole; an order can be toxic while its
+     largest fill alone is not (tested).
+   - size_ratio = A / median order amount over [t - 7 d, t), same currency x moneyness x expiry
+     bucket, at least 20 orders; pool = every on-book order with T >= 1 day (as in step 1, but
+     orders instead of fills, so a 5-fill order is not compared with fill sizes). Orders in the
+     same ms do not see each other (window closed on the left; tested).
+   - Every other feature is taken from the first fill (identical across fills).
+5. **Walk-forward splits, group-aware, with a gap** (`walk_forward_splits`). Expanding monthly
+   folds as in Phase 2: test = calendar month m (UTC), train = orders with t < start(m) - 5 min.
+   The 5 min gap is the longest label horizon, so every training label window
+   [t, t + N] ends before the first test trade; orders in the gap belong to neither side. Each
+   group is placed by its earliest t, so all its rows are on the same side of every boundary
+   (trivially true for order rows, which have one t, and tested on groups that straddle a month
+   end). No random splits. The Phase 2 1-day embargo is not needed here: it covered a 24 h
+   trailing feature on the *training* side, while here every feature is computed strictly before
+   its own t and only the label looks forward.
+
+### Results
+
+**OTM restriction** (trade level, before the perp filter; `results/phase3_v1_base_rates.csv`):
+3,430,729 OTM rows (87.3% of the population; BTC 2,476,857, ETH 953,872) and 498,529 ITM rows
+set aside.
+
+| toxic rate, OTM trades | all | BTC | ETH |
+|---|---|---|---|
+| 10 s | 3.13% | 2.76% | 4.11% |
+| **60 s** | **7.69%** | **7.17%** | **9.04%** |
+| 5 min | 15.72% | 15.20% | 17.10% |
+
+(ITM, unused: 18.0% / 26.6% / 35.0%.)
+
+**Perp-trade filter** (OTM trades; `results/phase3_v1_perp_filter.csv`):
+
+| horizon | labels before | lost: no perp trade | share lost (BTC / ETH) | toxic rate of lost | toxic rate after |
+|---|---|---|---|---|---|
+| 10 s | 3,430,568 | 348,327 | 10.15% (8.68% / 13.97%) | 0 | 3.49% (BTC 3.02%, ETH 4.78%) |
+| **60 s** | 3,430,353 | 17,973 | 0.52% (0.37% / 0.92%) | 0 | **7.73% (BTC 7.20%, ETH 9.12%)** |
+| 5 min | 3,429,194 | 135 | 0.004% | 0 | 15.72% (BTC 15.20%, ETH 17.10%) |
+
+Every dropped label was non-toxic (theta only cannot exceed the half-spread), so the filter
+raises the base rate, most at 10 s.
+
+**Order grouping and effective sample size** (`results/phase3_v1_sample_size.csv`):
+
+| | all | BTC | ETH |
+|---|---|---|---|
+| OTM trades | 3,430,729 | 2,476,857 | 953,872 |
+| **OTM orders (rows of the modelling table)** | **3,053,350** | **2,174,445** | **878,905** |
+| orders with more than one fill | 227,038 | 180,768 | 46,270 |
+| labelled orders, 10 s / **60 s** / 5 min | 2,742,066 / **3,036,959** / 3,051,872 | 1,986,082 / 2,166,183 / 2,173,453 | 755,984 / 870,776 / 878,419 |
+| toxic rate at 60 s | 7.87% | 7.35% | 9.17% |
+| distinct 60 s windows with a labelled order | 426,550 | 382,421 | 242,114 |
+
+Grouping removes 11% of rows (17.6% of OTM trades were in multi-fill orders; median 1 fill,
+p99 4, max 163). Order-level base rates: 10 s 3.59%, 60 s 7.87%, 5 min 15.86%.
+
+The effective sample size is the order count, 3.05 million, **as an upper bound**. Orders inside
+the same 60 s window share most of their perpetual path, so their labels are correlated: there
+are only 426,550 distinct (non-overlapping, clock-aligned) 60 s windows with a labelled order.
+The number of independent outcomes is somewhere between these two figures; standard errors from
+a model must be clustered by time (for example by window or by day), not computed per row.
+
+**Splits** (`results/phase3_v1_splits.csv`): 13 folds, test months 2025-12 to 2026-12. In every
+fold the last training order is at least 5 min before the month start (e.g. 2025-11-30
+23:54:57 for December) and the first test order is at or after it. The first fold trains on 3
+days (24,260 orders) and the last on 2.94 million. Test-month 60 s toxic rates range from 3.8%
+(2026-07) to 16.8% (2026-12, the vol event month), so a model must be evaluated per fold as well
+as pooled.
+
+### Tests (`tests/test_toxic_orders.py`)
+
+- OTM rule at the boundary (K = F: OTM call, ITM put); `split_otm` partitions rows and agrees
+  with the pipeline's `otm` flag.
+- Perp filter boundaries (age = N kept, N + 1 ms dropped); on synthetic data with a sparse
+  perpetual, the filter equals a naive scan of the raw bars for a trade in [t, t + N] at every
+  horizon, and dropped windows have F_N = F0. **Planted bug:** a filter that checks the perp's
+  age before t instead of the label window fails the naive comparison.
+- Fill-weighted order label (an order toxic though its largest fill is not); order size ratio
+  strictly trailing (needs 20 earlier orders; same-ms orders do not see each other).
+- Group-aware splits: a group straddling a month end stays on one side; training ends 5 min
+  before the test month; folds expand. A row-wise split of the same data is shown to split the
+  group. On the real order table: one row per order, and every fold has the gap.
+
+### Weak points of v1
+
+- **Post-hoc filters** (see above). The OTM restriction and the perp filter are reasonable on
+  first principles but were chosen after seeing labels; the 60 s choice was made before any
+  model.
+- **The half-spread table was measured on 2026-11-28 to 2026-12-09 quotes,** the end of the
+  sample and inside the last test month. It is a fixed constant in the label, not a feature, but
+  it is still information from the end of the sample applied to every month.
+- **Order grouping is a proxy.** A parent order sweeping several strikes, or arriving over
+  several milliseconds, stays as several rows; two independent takers hitting the same
+  instrument in the same ms and direction are merged.
+- **`d_atm_iv_1h` is missing for 42.4% of OTM orders.** A model must handle missing values
+  (XGBoost does natively; the logistic baseline needs an indicator and a fill value).
