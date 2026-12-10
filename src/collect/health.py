@@ -11,28 +11,100 @@ Scheduled every 15 minutes (task \\CryptoPricing\\CollectorHealth). Run manually
 Missed slots for UTC day D: expected = 5-minute slot starts s with
 max(D 00:00, first quotes slot ever) <= s and s + 5 min <= now (the slot in progress is not yet
 due); missed = expected - slots with an 'ok' quotes run. Exit code 0 = healthy, 1 = alert.
+
+Hourly: every check also logs one 'HOUR' line per UTC hour completed since the last logged hour
+(state in logs/health_state.json; at most the last HOURLY_LOOKBACK hours, so the first check after
+a long sleep reports the whole night). Same missed-slot definition per hour. If any newly logged
+hour misses more than MISSED_ALERT_SHARE of its expected slots for either currency, one
+notification is sent. Each hour is therefore logged and alerted at most once.
 """
 import datetime as dt
+import json
 import logging
 import subprocess
 import sys
 
 from src.collect.collector import SLOT_MS, setup_logging, slot_start
 from src.collect.deribit_client import now_ms
-from src.db.connection import connect
+from src.db.connection import REPO_ROOT, connect
 
 MAX_AGE_MIN = 15
 CURRENCIES = ("BTC", "ETH")
 DAY_MS = 86_400_000
+HOUR_MS = 3_600_000
+HOURLY_LOOKBACK = 24
+MISSED_ALERT_SHARE = 0.10   # alert above 10% missed in an hour: 2 or more of 12 slots
+STATE_PATH = REPO_ROOT / "logs" / "health_state.json"
 
 log = logging.getLogger("collector")
 
 
+def expected_in(start_ms: int, length_ms: int, first_slot_ms: int, now: int) -> int:
+    """Number of 5-minute slots s in [start_ms, start_ms + length_ms) that should have run by now:
+    s at or after the first full slot of collection, and s + 5 min <= now."""
+    lo = max(start_ms, slot_start(first_slot_ms + SLOT_MS - 1))  # first full slot at or after first_slot_ms
+    hi = min(start_ms + length_ms, now - SLOT_MS + 1)              # s + SLOT_MS <= now  <=>  s < now - SLOT_MS + 1
+    return 0 if hi <= lo else (hi - lo + SLOT_MS - 1) // SLOT_MS
+
+
 def expected_slots(day_ms: int, first_slot_ms: int, now: int) -> int:
     """Number of 5-minute slots in UTC day [day_ms, day_ms + 1 day) that should have run by now."""
-    lo = max(day_ms, slot_start(first_slot_ms + SLOT_MS - 1))  # first full slot at or after first_slot_ms
-    hi = min(day_ms + DAY_MS, now - SLOT_MS + 1)                # s + SLOT_MS <= now  <=>  s < now - SLOT_MS + 1
-    return 0 if hi <= lo else (hi - lo + SLOT_MS - 1) // SLOT_MS
+    return expected_in(day_ms, DAY_MS, first_slot_ms, now)
+
+
+def hours_to_log(last_logged_ms: int | None, now: int) -> list[int]:
+    """Starts of completed UTC hours (h + 1 h <= now) after last_logged_ms, at most the last
+    HOURLY_LOOKBACK of them, oldest first."""
+    last_done = now - now % HOUR_MS - HOUR_MS
+    lo = last_done - (HOURLY_LOOKBACK - 1) * HOUR_MS
+    if last_logged_ms is not None:
+        lo = max(lo, last_logged_ms + HOUR_MS)
+    return list(range(lo, last_done + 1, HOUR_MS))
+
+
+def hour_lines(hours: list[int], ok: dict[tuple[int, str], int], first_slot_ms: int,
+               now: int) -> tuple[list[str], list[str]]:
+    """(log lines, alert fragments) for the given hours. ok[(hour, currency)] = slots with an ok
+    quotes run. An alert fragment is produced when missed / expected > MISSED_ALERT_SHARE."""
+    lines, alerts = [], []
+    for h in hours:
+        exp = expected_in(h, HOUR_MS, first_slot_ms, now)
+        if exp == 0:
+            continue
+        label = dt.datetime.fromtimestamp(h / 1000, dt.timezone.utc).strftime("%Y-%m-%d %H:00Z")
+        parts = []
+        for c in CURRENCIES:
+            missed = exp - ok.get((h, c), 0)
+            parts.append(f"{c} {missed}/{exp}")
+            if missed / exp > MISSED_ALERT_SHARE:
+                alerts.append(f"{label} {c} {missed}/{exp}")
+        lines.append(f"HOUR {label} missed quote slots: {' '.join(parts)}")
+    return lines, alerts
+
+
+def load_last_logged(path=None) -> int | None:
+    try:
+        return int(json.loads((path or STATE_PATH).read_text())["last_hour_logged_ms"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_last_logged(hour_ms: int, path=None) -> None:
+    (path or STATE_PATH).write_text(json.dumps({"last_hour_logged_ms": hour_ms}))
+
+
+def hourly_check(conn, now: int, last_logged_ms: int | None) -> tuple[list[str], list[str], int | None]:
+    """(log lines, alert fragments, newest hour logged) for hours completed since last_logged_ms."""
+    hours = hours_to_log(last_logged_ms, now)
+    first = conn.execute("SELECT min(scheduled_ts_ms) FROM collector_runs WHERE job = 'quotes'").fetchone()[0]
+    if not hours or first is None:
+        return [], [], last_logged_ms
+    ok = dict(((hr, c), n) for hr, c, n in conn.execute(
+        "SELECT scheduled_ts_ms - scheduled_ts_ms %% %s, currency, count(DISTINCT scheduled_ts_ms) "
+        "FROM collector_runs WHERE job = 'quotes' AND status = 'ok' AND scheduled_ts_ms >= %s "
+        "AND scheduled_ts_ms < %s GROUP BY 1, 2", (HOUR_MS, hours[0], hours[-1] + HOUR_MS)).fetchall())
+    lines, alerts = hour_lines(hours, ok, first, now)
+    return lines, alerts, hours[-1]
 
 
 def notify(title: str, message: str) -> None:
@@ -78,17 +150,41 @@ def check(now: int) -> tuple[bool, str]:
     return healthy, line
 
 
+def hourly(now: int) -> list[str]:
+    """Log HOUR lines for newly completed hours, advance the state file, return alert fragments.
+    A failure is logged and returns no alerts (the age check above already covers a dead database)."""
+    try:
+        with connect() as conn:
+            lines, alerts, newest = hourly_check(conn, now, load_last_logged())
+    except Exception as exc:
+        log.error("hourly check failed: %s: %s", type(exc).__name__, exc)
+        return []
+    for ln in lines:
+        log.info(ln)
+    if newest is not None:
+        save_last_logged(newest)
+    return alerts
+
+
 def main() -> int:
     setup_logging("health")
+    now = now_ms()
     try:
-        healthy, line = check(now_ms())
+        healthy, line = check(now)
     except Exception as exc:  # database down is itself an alert
         healthy, line = False, f"ALERT health check failed: {type(exc).__name__}: {exc}"
     log.log(logging.INFO if healthy else logging.ERROR, line)
     if not healthy:
         notify("Deribit collector: no option quotes",
                f"No successful quotes run in the last {MAX_AGE_MIN} min. {line[:180]}")
-    return 0 if healthy else 1
+    alerts = hourly(now)
+    if alerts:
+        log.error("ALERT %d hour(s) with more than %.0f%% of quote slots missed: %s",
+                  len(alerts), 100 * MISSED_ALERT_SHARE, "; ".join(alerts))
+        notify("Deribit collector: missed slots",
+               f"{len(alerts)} currency-hour(s) above {100 * MISSED_ALERT_SHARE:.0f}% missed. "
+               f"Latest: {'; '.join(alerts[-3:])}")
+    return 0 if healthy and not alerts else 1
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ def test_main_alerts_and_notifies_only_when_unhealthy(monkeypatch) -> None:
     sent: list = []
     monkeypatch.setattr(h, "setup_logging", lambda prefix: None)
     monkeypatch.setattr(h, "notify", lambda title, msg: sent.append(title))
+    monkeypatch.setattr(h, "hourly", lambda now: [])
 
     monkeypatch.setattr(h, "check", lambda now: (True, "OK"))
     assert h.main() == 0 and sent == []
@@ -36,9 +37,62 @@ def test_main_alerts_when_database_unreachable(monkeypatch) -> None:
     sent: list = []
     monkeypatch.setattr(h, "setup_logging", lambda prefix: None)
     monkeypatch.setattr(h, "notify", lambda title, msg: sent.append(msg))
+    monkeypatch.setattr(h, "hourly", lambda now: [])
 
     def down(now):
         raise ConnectionError("connection refused")
 
     monkeypatch.setattr(h, "check", down)
     assert h.main() == 1 and "ConnectionError" in sent[0]
+
+
+H = h.HOUR_MS
+
+
+def test_expected_in_one_hour() -> None:
+    assert h.expected_in(D0, H, D0 - DAY, D0 + 2 * H) == 12
+    assert h.expected_in(D0, H, D0 + 30 * MIN, D0 + 2 * H) == 6        # collection began 00:30
+    assert h.expected_in(D0, H, D0 - DAY, D0 + 30 * MIN) == 6          # 00:00 .. 00:25 due
+
+
+def test_hours_to_log_resumes_after_state_and_caps_lookback() -> None:
+    now = D0 + 5 * H + 7 * MIN                                          # 05:07: last completed hour 04:00
+    assert h.hours_to_log(D0 + 2 * H, now) == [D0 + 3 * H, D0 + 4 * H]
+    assert h.hours_to_log(D0 + 4 * H, now) == []                        # already logged: no repeat
+    assert len(h.hours_to_log(None, now)) == h.HOURLY_LOOKBACK          # no state: last 24 hours
+    assert h.hours_to_log(None, now)[-1] == D0 + 4 * H
+    assert len(h.hours_to_log(D0 - 10 * DAY, now)) == h.HOURLY_LOOKBACK  # long sleep: capped
+
+
+def test_hour_lines_alert_above_ten_percent_only() -> None:
+    now = D0 + 3 * H
+    ok = {(D0, "BTC"): 12, (D0, "ETH"): 11,                             # 1/12 = 8.3%: no alert
+          (D0 + H, "BTC"): 10, (D0 + H, "ETH"): 12}                     # 2/12 = 16.7%: alert
+    lines, alerts = h.hour_lines([D0, D0 + H, D0 + 2 * H], ok, D0 - DAY, now)
+    assert len(lines) == 3
+    assert "BTC 0/12 ETH 1/12" in lines[0]
+    assert alerts[0] == "2026-11-29 01:00Z BTC 2/12"
+    assert alerts[1:] == ["2026-11-29 02:00Z BTC 12/12", "2026-11-29 02:00Z ETH 12/12"]  # machine asleep
+
+
+def test_hour_lines_skip_hours_before_collection() -> None:
+    lines, alerts = h.hour_lines([D0], {}, D0 + 2 * H, D0 + 3 * H)
+    assert lines == [] and alerts == []
+
+
+def test_state_roundtrip_and_corrupt_state(tmp_path) -> None:
+    p = tmp_path / "state.json"
+    assert h.load_last_logged(p) is None
+    h.save_last_logged(D0, p)
+    assert h.load_last_logged(p) == D0
+    p.write_text("not json")
+    assert h.load_last_logged(p) is None
+
+
+def test_main_alerts_on_missed_hours(monkeypatch) -> None:
+    sent: list = []
+    monkeypatch.setattr(h, "setup_logging", lambda prefix: None)
+    monkeypatch.setattr(h, "notify", lambda title, msg: sent.append(title))
+    monkeypatch.setattr(h, "check", lambda now: (True, "OK"))
+    monkeypatch.setattr(h, "hourly", lambda now: ["2026-11-29 01:00Z BTC 2/12"])
+    assert h.main() == 1 and sent == ["Deribit collector: missed slots"]

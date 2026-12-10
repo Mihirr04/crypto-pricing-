@@ -173,3 +173,28 @@ def test_fetch_trades_flags_truncation_at_page_cap(monkeypatch) -> None:
     client = FakeClient([page([10], True), page([20], True)])
     _, truncated = c.fetch_trades(client, RequestStats(), "BTC", "option", 0, 100)
     assert truncated is True and len(client.starts) == 2
+
+
+def test_fetch_trades_stops_at_deadline_after_first_page(monkeypatch) -> None:
+    clock = iter([100, 200, 300])
+    monkeypatch.setattr(c, "now_ms", lambda: next(clock))
+    client = FakeClient([page([10], True), page([20], True), page([30], True)])
+    trades, truncated = c.fetch_trades(client, RequestStats(), "BTC", "option", 0, 100, deadline_ms=200)
+    assert truncated is True and len(client.starts) == 2   # page 1 always; page 2 at clock 100 < 200; stop at 200
+    assert c.covered_to(trades, truncated, 0, 100) == 19  # resumes before the last fetched ms
+
+
+def test_fetch_trades_past_deadline_still_fetches_one_page(monkeypatch) -> None:
+    monkeypatch.setattr(c, "now_ms", lambda: 10**9)
+    client = FakeClient([page([10], True)])
+    _, truncated = c.fetch_trades(client, RequestStats(), "BTC", "option", 0, 100, deadline_ms=0)
+    assert truncated is True and len(client.starts) == 1   # the window still advances every pass
+
+
+def test_pass_plan_runs_all_snapshots_before_trades() -> None:
+    plan = c.pass_plan(1_000)
+    jobs = [(cur, job) for cur, job, _ in plan]
+    assert jobs == [("BTC", "instruments"), ("BTC", "quotes"), ("BTC", "index"),
+                    ("ETH", "instruments"), ("ETH", "quotes"), ("ETH", "index"),
+                    ("BTC", "trades"), ("ETH", "trades")]
+    assert plan[-1][2].keywords["deadline_ms"] == 1_000 + c.PASS_BUDGET_MS

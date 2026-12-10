@@ -66,6 +66,46 @@ self-heals after outages of up to 14 days. A missed start runs as soon as possib
 (StartWhenAvailable); a second start while one is running is ignored; time limit 12 h. Like the
 collector, it runs only while the user is logged on.
 
+## Scheduling, missed slots and the health check (diagnosed 2026-12-10)
+Task `\CryptoPricing\DeribitCollector` starts a pass every 5 minutes at :30 s past the slot
+(`pythonw.exe -m src.collect.collector`), time limit 4 min, a start while a pass runs is skipped
+(IgnoreNew), runs only while the user is logged on.
+
+On 2026-12-10 the session-start status showed 229/287 BTC and 233/287 ETH quote slots missed in
+24 h. Root cause, from the logs, `collector_runs` and the Windows power log:
+1. **The laptop was in Modern Standby (S0 low-power idle) or off.** No pass started at all, so no
+   `collector_runs` row exists for those slots (19 of the 24 hours had 12/12 missed). Not rate
+   limits (0 request errors in 24 h), not auth (public API), not the scheduler (last result 0).
+2. **Catch-up passes were killed.** After a long sleep, the first trades job pages through hours
+   of futures trades (100 pages, 1.5 to 3.5 min). The pass then hit the 4-minute task limit and
+   Windows killed it mid-run, leaving `status = 'running'` rows (11 in two days) and losing the
+   jobs after it, including ETH quotes, plus the slots skipped by IgnoreNew. In the hour after
+   the wake-up (16:00 UTC) BTC missed 4/12 and ETH 7/12 while the machine was awake.
+3. One `ChunkedEncodingError` (connection reset mid-response) in 7 days was not retried.
+
+Fixes:
+- Pass order: instruments, quotes and index for both currencies first, trades last
+  (`pass_plan`). Quotes are unrecoverable; trades come back from the history backfill.
+- Trades paging budget: stop after the page that crosses pass start + 150 s
+  (`PASS_BUDGET_MS`), always at least one page per kind; the window resumes next pass.
+- `ChunkedEncodingError` is retried like a dropped connection.
+- The task now has WakeToRun = True. With this power plan, wake timers are enabled on AC and
+  disabled on battery, so a plugged-in laptop wakes for each pass; on battery it does not
+  (deliberately, a wake every 5 minutes in a bag drains it).
+
+**What the fixes cannot do:** a laptop that is off, on battery in standby, or with the network
+down still misses slots. Complete quote coverage needs an always-on host. Trades and futures bars
+are not affected: the daily backfill restores them from the history API.
+
+**Health check** (`src/collect/health.py`, task `\CryptoPricing\CollectorHealth`, every 15 min):
+- Alerts if no `ok` quotes run in the last 15 minutes (unchanged).
+- Logs one `HOUR` line per completed UTC hour since the last check with missed slots per currency
+  (expected 5-minute slots minus slots with an `ok` quotes run), in `logs/health_YYYYMMDD.log`.
+  The last hour logged is kept in `logs/health_state.json`, so each hour is logged and alerted
+  once; the first check after a long sleep reports up to 24 missed hours.
+- Alerts (Windows notification) if any newly logged hour misses more than 10% of its slots for
+  either currency, i.e. 2 or more of 12.
+
 ## Verification
 `python -m scripts.verify_bars_vs_raw --start D1 --end D2` rebuilds every 1s bar from the history
 API's on-book trades (independently of `src/collect/bars.py`) and compares count, volume, last

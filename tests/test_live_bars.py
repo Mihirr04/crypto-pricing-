@@ -48,7 +48,7 @@ def test_job_trades_stores_futures_as_bars_only(monkeypatch) -> None:
 
     windows = []
 
-    def fake_fetch(client, stats, currency, kind, from_ms, to_ms):
+    def fake_fetch(client, stats, currency, kind, from_ms, to_ms, deadline_ms=None):
         windows.append((kind, from_ms))
         if kind == "option":
             return [tr("o1", 12_300_000, 1, name="BTC-28NOV26-60000-C", iv=50.0)], False
@@ -95,7 +95,7 @@ def _job_trades_with_prev_end(monkeypatch, prev_to: int, now: int):
             return R()
 
     monkeypatch.setattr(c, "now_ms", lambda: now)
-    monkeypatch.setattr(c, "fetch_trades", lambda client, stats, cur, kind, lo, hi: ([], False))
+    monkeypatch.setattr(c, "fetch_trades", lambda client, stats, cur, kind, lo, hi, deadline_ms=None: ([], False))
     monkeypatch.setattr(c, "resolve_ids", lambda conn, client, stats, names: {})
     monkeypatch.setattr(c, "insert_many", lambda conn, table, cols, rows: 0)
     monkeypatch.setattr(c, "upsert_bars", lambda conn, rows: 0)

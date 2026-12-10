@@ -15,9 +15,17 @@ Assumptions (stated explicitly, see docs/data_collection.md):
 - The live trades endpoint serves only about the last 24 hours. A window starting more than
   LIVE_TRADES_RETENTION_MS ago (after an outage) is marked partial with RETENTION_REASON in
   collector_runs.error; the daily history backfill fills it.
+- Job order per pass: instruments, quotes and index for every currency first, then trades.
+  Quote snapshots cannot be recovered later; trades can (history API, daily backfill). So a slow
+  trades catch-up after the machine was asleep can no longer cost a quote snapshot.
+- Time budget: trades paging stops after the page that crosses pass start + PASS_BUDGET_MS (at
+  least one page per kind, so the window always advances), and the window resumes next pass.
+  The scheduled task kills a pass at 4 minutes; before this budget, catch-up passes after a long
+  sleep paged for up to 4 minutes, were killed, and lost the remaining jobs (found 2026-12-10).
 - Instruments are never deleted. Anything absent from the active list is set is_active = FALSE.
 - Values are stored in Deribit's units (coin for option prices, USD for futures, IV in percent).
 """
+import functools
 import json
 import logging
 import re
@@ -41,6 +49,9 @@ TRADE_OVERLAP_MS = 60_000
 FIRST_TRADE_LOOKBACK_MS = SLOT_MS  # first ever trades run covers the last 5 minutes
 TRADE_PAGE_SIZE = 1000             # Deribit maximum
 MAX_TRADE_PAGES = 100              # per kind per run; beyond this the window is marked truncated
+# Task Scheduler limit is 4 min (PT4M). Paging stops after the page that crosses 150 s from pass
+# start; the rest (one page in flight, DB writes, the other currency's first page) fits in 90 s.
+PASS_BUDGET_MS = 150_000
 # Live trades retention. Observed 2026-12-08: after an 8-day outage, a window starting 2026-11-30
 # returned trades only from about 24 h before the request. 23 h leaves a margin. A longer window
 # cannot be complete from the live API, so the run is marked partial for the backfill to fill.
@@ -300,23 +311,27 @@ def trade_row(t: dict[str, Any], instrument_id: int, run_id: int) -> tuple:
 
 
 def fetch_trades(client: DeribitClient, stats: RequestStats, currency: str, kind: str,
-                 from_ms: int, to_ms: int) -> tuple[list[dict[str, Any]], bool]:
+                 from_ms: int, to_ms: int, deadline_ms: int | None = None) -> tuple[list[dict[str, Any]], bool]:
     """All trades of one currency and kind with from_ms <= timestamp <= to_ms. See fetch_paged."""
     return fetch_paged(client, stats, "get_last_trades_by_currency_and_time", from_ms, to_ms,
-                       currency=currency, kind=kind)
+                       deadline_ms=deadline_ms, currency=currency, kind=kind)
 
 
 def fetch_paged(client: DeribitClient, stats: RequestStats, method: str, from_ms: int, to_ms: int,
-                **params: Any) -> tuple[list[dict[str, Any]], bool]:
+                deadline_ms: int | None = None, **params: Any) -> tuple[list[dict[str, Any]], bool]:
     """All trades from a time-paged trades endpoint, oldest first. Returns (trades, truncated).
 
     Each page restarts at the last trade's timestamp (inclusive), so trades sharing that
     millisecond are refetched rather than skipped. The result can therefore contain repeated
     trade_ids: the trades primary key drops them, other consumers must dedupe.
+    deadline_ms: stop with truncated=True after the first page that ends at or past this clock
+    time (ms) while more pages remain. At least one page is always fetched.
     """
     out: list[dict[str, Any]] = []
     start = from_ms
-    for _ in range(MAX_TRADE_PAGES):
+    for page_no in range(MAX_TRADE_PAGES):
+        if page_no > 0 and deadline_ms is not None and now_ms() >= deadline_ms:
+            return out, True
         result, _ = client.get(
             method, stats, start_timestamp=start, end_timestamp=to_ms,
             count=TRADE_PAGE_SIZE, sorting="asc", **params,
@@ -357,7 +372,7 @@ def future_bar_rows(trades: list[dict[str, Any]], ids: dict[str, int], run_id: i
 
 
 def job_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
-               run_id: int, stats: RequestStats) -> JobResult:
+               run_id: int, stats: RequestStats, deadline_ms: int | None = None) -> JobResult:
     """Option trades stored raw in `trades`; futures trades (dated and perpetual) stored only as
     1-second bars in `futures_bars_1s` (raw futures trades are recoverable from the history API).
 
@@ -378,8 +393,8 @@ def job_trades(conn: psycopg.Connection, client: DeribitClient, currency: str,
     start = prev_to - TRADE_OVERLAP_MS if prev_to is not None else to_ms - FIRST_TRADE_LOOKBACK_MS
     from_ms = start - start % 1000  # whole seconds, so the first bar is complete
     beyond_retention = to_ms - from_ms > LIVE_TRADES_RETENTION_MS
-    opts, trunc_o = fetch_trades(client, stats, currency, "option", from_ms, to_ms)
-    futs, trunc_f = fetch_trades(client, stats, currency, "future", from_ms, to_ms)
+    opts, trunc_o = fetch_trades(client, stats, currency, "option", from_ms, to_ms, deadline_ms)
+    futs, trunc_f = fetch_trades(client, stats, currency, "future", from_ms, to_ms, deadline_ms)
     truncated = trunc_o or trunc_f
     covered = min(covered_to(opts, trunc_o, from_ms, to_ms), covered_to(futs, trunc_f, from_ms, to_ms))
     ids = resolve_ids(conn, client, stats, [t["instrument_name"] for t in opts + futs])
@@ -412,12 +427,20 @@ def job_index(conn: psycopg.Connection, client: DeribitClient, currency: str,
 # ---------------------------------------------------------------- run bookkeeping
 
 JobFn = Callable[[psycopg.Connection, DeribitClient, str, int, RequestStats], JobResult]
-JOBS: tuple[tuple[str, JobFn], ...] = (
+SNAPSHOT_JOBS: tuple[tuple[str, JobFn], ...] = (
     ("instruments", job_instruments),  # first, so quotes and trades find their instrument ids
     ("quotes", job_quotes),
-    ("trades", job_trades),
     ("index", job_index),
 )
+
+
+def pass_plan(pass_start_ms: int) -> list[tuple[str, str, JobFn]]:
+    """(currency, job, fn) in run order: every snapshot job for every currency, then trades.
+    Trades get the pass deadline pass_start_ms + PASS_BUDGET_MS."""
+    deadline = pass_start_ms + PASS_BUDGET_MS
+    trades = functools.partial(job_trades, deadline_ms=deadline)
+    return ([(c, job, fn) for c in CURRENCIES for job, fn in SNAPSHOT_JOBS]
+            + [(c, "trades", trades) for c in CURRENCIES])
 
 
 def finish_run(conn: psycopg.Connection, run_id: int, status: str, stats: RequestStats,
@@ -487,15 +510,15 @@ def main() -> int:
     """One collection pass. Returns a process exit code: 0 ok, 1 if the pass could not run at all
     (e.g. database unreachable). Individual job failures are logged and do not change the code."""
     setup_logging()
-    slot = slot_start(now_ms())
+    start = now_ms()
+    slot = slot_start(start)
     log.info("pass start slot=%d", slot)
     try:
         client = DeribitClient()
         version = code_version()
         with connect() as conn:
-            for currency in CURRENCIES:
-                for job, fn in JOBS:
-                    run_job(conn, client, job, fn, currency, slot, version)
+            for currency, job, fn in pass_plan(start):
+                run_job(conn, client, job, fn, currency, slot, version)
     except Exception:  # e.g. database down: nothing can be recorded in collector_runs, so log it
         log.exception("pass aborted")
         return 1

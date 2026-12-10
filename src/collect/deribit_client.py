@@ -77,7 +77,8 @@ class DeribitClient:
             self._throttle()
             try:
                 resp = self.session.get(self.base_url + method, params=params, timeout=self.timeout_s)
-            except (requests.ConnectionError, requests.Timeout) as exc:
+            # ChunkedEncodingError: connection reset mid-body (seen once, 2026-12-07); retried like a drop.
+            except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as exc:
                 failure, retryable = RuntimeError(f"Deribit {describe(method, params)}: {exc!r}"), True
             else:
                 recv, status = now_ms(), resp.status_code
