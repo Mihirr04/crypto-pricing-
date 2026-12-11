@@ -269,12 +269,16 @@ tables or tuning) but earlier choices were made with it in the data, so it is no
 clean holdout; data after 2026-12-10 is the clean test set. Labels ignore size, calibration
 drifts with the monthly base rate, and the tuning grid binds for the P&L regression.
 
-## Phase 4: market-making replay (current phase, design stage)
-Design proposal under review: `docs/phase4_design.md` (trade-driven replay, three fair-value
-strategies with a Phase 3 overlay, inventory limits, perpetual delta hedging, fees, P&L
-decomposition, sensitivity plan, final test on data after 2026-12-10 used once). No engine and
-no results yet. The replay is trade-driven because no historical order book exists; this
-replaces the earlier plan (`docs/data_notes.md`) to replay contiguous stretches of quote slots.
+## Phase 4: market-making replay (current phase)
+Design: `docs/phase4_design.md` (reviewed 2026-12-11, settings fixed before results). Engine:
+`src/mm/` (trade-driven replay, Black-76 quotes, fill rule, delta and vega limits, perpetual delta
+hedging in a band, inverse-contract accounting, expiry settlement, P&L decomposition). Results of
+the base run on 2025-12 to 2026-10: `docs/phase4_results.md`.
+
+Base run, in short: all nine strategy and overlay combinations lose money in every month
+(-6.2M to -14.0M USD over 11 months). Spread capture exceeds adverse selection and option fees
+(+0.4M to +1.6M), but perpetual hedging of a large short-gamma book (-5.5M to -10.1M) and the
+inventory residual dominate. No sensitivity runs yet; funding not yet modelled.
 
 ## Repository layout
     src/collect/   collector, backfill, health check, coverage and status

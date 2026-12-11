@@ -1,8 +1,32 @@
 # Phase 4 design: market-making replay (step 1, design only)
 
-Status 2026-12-11: proposal for review. No engine code and no backtest result exist yet. Every
-number below that is not a citation is a proposed setting, to be fixed before the first
-development run. Items marked **Decision needed** change what gets built.
+Status 2026-12-11: reviewed. The decisions below were made by the author before any
+replay result existed; the rest of this document is the proposal as reviewed. Items marked
+**Decision needed** are resolved here.
+
+## Review decisions and fixed settings (2026-12-11, before any result)
+
+1. **Strategy 3 fair value: option (a).** The Phase 2 `smile_mlp` is refitted once per month
+   with the frozen Phase 2 procedure (same cache, folds, 1-day embargo, hyperparameters, seeds
+   0 to 2), saving weights (`src/models/fv_refit.py`, `data/phase4/fv_refit/`). Side-neutral fair
+   IV = mean over the 3 seeds of (prediction at direction +1 + prediction at direction -1) / 2,
+   with the Phase 2 guard (smile where it fires). The refits are checked against the saved
+   Phase 2 predictions before use (`results/phase4_fv_refit_check.csv`).
+2. **Phase 3 overlay: option (a).** The classifier and the P&L model are refitted on the same
+   folds with the frozen procedure, without size_ratio, ln(amount) and the fill price
+   (`src/models/toxic_quote_time.py`). The drop in PR-AUC and skip economics against the
+   size-aware versions is reported as a result.
+3. **Settings, fixed:** quote size 1 BTC / 10 ETH contracts per side; delta limit 5 BTC /
+   50 ETH; vega limit 20,000 / 10,000 USD per vol point; hedge band 0.5 BTC / 5 ETH; final-test
+   end date 2027-01-31. Fixed with them for the base run (chosen here, before any result):
+   half-spread 1 vol point; fill haircut 100%; Standard fees; overlay = quote-time GBM classifier
+   score in the top 10% of the previous month's scores, widen = half-spread x 2 on that side,
+   skip = no quote on that side.
+4. **Perpetual fees, primary source:** Deribit's official fee post
+   ([insights.deribit.com/?p=116325](https://insights.deribit.com/?p=116325)), verified by the
+   author: Standard perpetuals and futures 1.5 bps maker / 3.5 bps taker; VIP1 0 maker / 3 bps
+   taker. Hedges are taker trades, so the base run uses 3.5 bps (VIP1 sensitivity: 3 bps). This
+   matches the API's `maker_commission` / `taker_commission` (0.00015 / 0.00035).
 
 Data available (all UTC, Deribit, BTC and ETH):
 - Option trades 2025-11-28 to 2026-12-09 (backfilled, complete), each with price, amount, side,
@@ -143,8 +167,9 @@ perpetual's funding; historical funding comes from Deribit's public funding-rate
   0.075% taker in an older [Deribit Medium post](https://medium.com/deribitofficial/deribit-general-user-information-8d7d0235b68a);
   0.00% / 0.05% in [FXEmpire](https://www.fxempire.com/exchanges/deribit)). The official fee
   page ([support.deribit.com article 25944746248989](https://support.deribit.com/hc/en-us/articles/25944746248989))
-  refuses automated access. **To verify:** the Standard and VIP1 perpetual rates on the official
-  page; until then the API taker rate 0.035% is used for hedges (taker), and the source is stated.
+  refuses automated access. *Resolved 2026-12-11:* the official fee post
+  ([insights.deribit.com/?p=116325](https://insights.deribit.com/?p=116325)) is the primary
+  source: Standard 1.5 bps maker / 3.5 bps taker, VIP1 0 / 3 bps (see "Review decisions").
 
 **Mark-to-market.** Daily at 00:00 UTC (for daily P&L, Sharpe and drawdown) and at the end of
 the replay. Options: Black-76 at F(t) with the strategy-independent trailing smile IV of the

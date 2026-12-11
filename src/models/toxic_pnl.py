@@ -38,11 +38,11 @@ PNL_FEATURES = tb.SIGNED_FEATURES + ["log_amount", "price"]
 HUBER_QUANTILE = 0.9
 
 
-def pnl_frame(orders: pd.DataFrame) -> pd.DataFrame:
+def pnl_frame(orders: pd.DataFrame, features: list[str] = PNL_FEATURES) -> pd.DataFrame:
     f = tb.feature_frame(orders, tb.SIGNED_FEATURES).reset_index(drop=True)
     f["log_amount"] = np.log(orders["amount"].to_numpy(float))
     f["price"] = orders["price"].to_numpy(float)
-    return f[PNL_FEATURES]
+    return f[features]
 
 
 def huber_task(y_inner: np.ndarray) -> dict:
@@ -50,11 +50,12 @@ def huber_task(y_inner: np.ndarray) -> dict:
     return {"objective": "huber", "alpha": delta, "metric": "huber"}
 
 
-def fit_pnl(orders: pd.DataFrame, y: np.ndarray, train: np.ndarray, cutoff_ms: int, log=print):
+def fit_pnl(orders: pd.DataFrame, y: np.ndarray, train: np.ndarray, cutoff_ms: int, log=print,
+            features: list[str] = PNL_FEATURES):
     """(booster on all training rows, tuning table, delta). y: target for every row of orders."""
     t = orders["t"].to_numpy(np.int64)
     inner, val = tf.inner_split(t, train, cutoff_ms)
-    X = pnl_frame(orders[train])
+    X = pnl_frame(orders[train], features)
     task = huber_task(y[inner])
     booster, tuning = tg.tune_and_fit(X, y[train], inner[train], val[train], log, task=task, higher_better=False)
     return booster, tuning, task["alpha"]
