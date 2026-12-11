@@ -174,6 +174,23 @@ def delivery_prices(smiles: pd.DataFrame) -> dict[tuple[str, int], float]:
     return out
 
 
+def prior_mark(ev: pd.DataFrame, marks: pd.DataFrame, max_age_ms: int = HOUR_MS) -> pd.DataFrame:
+    """Deribit mark IV known strictly before each order: the latest trade-level mark IV of the
+    same (currency, expiry, strike) with t' < t and t - t' <= max_age_ms (the order's own trades,
+    at t, are excluded). marks: currency, expiry_ms, K, t, mark_iv. Returns (mark_iv_prior,
+    mark_t_prior) aligned with ev's index; NaN / -1 where none."""
+    typ = {"currency": str, "expiry_ms": np.int64, "K": float}
+    left = ev[["currency", "expiry_ms", "K", "t"]].astype({**typ, "t": np.int64}).assign(_i=np.arange(len(ev)))
+    left = left.sort_values("t", kind="stable")
+    right = marks[["currency", "expiry_ms", "K", "t", "mark_iv"]].astype({**typ, "t": np.int64})
+    right = right.rename(columns={"t": "mark_t"}).sort_values("mark_t", kind="stable")
+    m = pd.merge_asof(left, right, left_on="t", right_on="mark_t", by=["currency", "expiry_ms", "K"],
+                      allow_exact_matches=False, tolerance=max_age_ms, direction="backward")
+    m = m.sort_values("_i")
+    return pd.DataFrame({"mark_iv_prior": m["mark_iv"].to_numpy(float),
+                         "mark_t_prior": m["mark_t"].fillna(-1).to_numpy(np.int64)}, index=ev.index)
+
+
 def risk_params() -> pd.DataFrame:
     """Per currency and UTC day d: trailing estimates from data before d 00:00 (no lookahead).
 

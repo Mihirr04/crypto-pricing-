@@ -353,3 +353,55 @@ Then all settings are frozen in `config/phase4_frozen.json` and not changed agai
 final test. Caveats stated in advance: the fee tier is a property of the account's volume, not
 a parameter we choose, so a VIP1 selection would mean the frozen config assumes VIP1 volume; one
 month (October) is a noisy basis for the final pick.
+
+### 6a. Result of the re-mark diagnosis: vol adverse selection, not marking noise
+
+Reruns of iteration 1 (smile, mlp, no overlay) reproduce the committed fills and totals exactly
+(`ITER1` switches off every iteration-2 rule). Files: `results/phase4_iter2_mark_reval.csv`,
+`results/phase4_iter2_vol_markouts.csv`. Trade-level mark IV solved for 3,430,118 of 3,778,277
+population trades (91%).
+
+| | smile | mlp |
+|---|---|---|
+| total, our smile marks | -6.30M | -4.81M |
+| total, Deribit trade-level mark IV | -6.34M | -4.82M |
+| residual, ours / Deribit | -3.19M / -3.23M | -3.39M / -3.40M |
+| daily P&L sd, ours / Deribit | 90k / 61k | 64k / 43k |
+| correlation of daily P&L | 0.5 | 0.6 |
+
+Marking with Deribit's marks leaves the loss unchanged (as it must for settled trades); our
+marks add day-to-day noise (sd 47% higher, correlation 0.5) but the noise is not the loss.
+
+Signed vol markouts of our fills, vol points, negative = bad for us (day-clustered SE about 0.1):
+
+| | edge vs Deribit mark at the fill | Deribit mark 5 min | 1 h | 1 day | our smile 5 min | 1 h | 1 day |
+|---|---|---|---|---|---|---|---|
+| smile, all | -0.53 | -0.58 | -0.78 | -1.06 | +0.48 | -0.24 | -0.26 |
+| smile, abs delta < 0.10 | -0.71 | -0.65 | -0.91 | -1.72 | +0.63 | -0.11 | -0.58 |
+| mlp, all | -0.21 | -0.28 | -0.50 | -0.47 | +0.66 | -0.18 | -0.06 |
+| mlp, abs delta < 0.10 | -0.22 | -0.15 | -0.42 | -0.56 | +0.91 | +0.06 | +0.06 |
+
+Reading (rule fixed in section 6): the data support **longer-horizon vol adverse selection**.
+- We already fill at a worse IV than Deribit's mark at the moment of the fill: -0.53 vp
+  (smile), -0.21 vp (mlp). Takers trade with us when our fair value is on the wrong side of
+  the market's mark.
+- Against Deribit's mark the markouts get worse with the horizon, to -1.06 vp (smile) and
+  -0.47 vp (mlp) after one day; worst in the far OTM wings (abs delta < 0.10, -1.72 vp for smile).
+- The trailing smile lags the market: against our own smile the 5-minute markout is positive
+  (+0.48 / +0.66 vp), because the smile we mark with has not yet moved. Markouts measured with
+  our own model therefore hid the problem, and so did the 60 s adverse-selection line, which
+  uses the same marking model.
+- The problem is the fair value, not the inventory handling. This is consistent with the mark
+  strategy losing least in every run.
+
+### 6b. Mark strategy fix (recorded before the iteration-2 runs)
+
+Check requested in the review: the mark strategy quoted off `mark`, the Deribit mark price in
+the record of the order's own first fill. That is the trade's own mark, not one known strictly
+before the order. Fixed: fair value = Deribit mark IV of the latest same-strike trade strictly
+before the order (`data.prior_mark`, `merge_asof` without exact matches, at most 1 hour old,
+calls and puts share a strike's mark IV), priced at the order's forward and T. Without such a
+mark the mark strategy does not quote the order: 84.5% of the 2,275,853 events have one (median
+age 0.7 min, 90th percentile 27.8 min). Effect reported by `d_mark_iter1_prior` (iteration-1
+settings) against the iteration-1 mark run. The grid is extended to the mark strategy (32 runs:
+mark and mlp) and the recorded selection rule is applied across both strategies.

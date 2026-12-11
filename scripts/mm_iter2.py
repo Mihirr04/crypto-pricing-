@@ -45,14 +45,41 @@ SEL_TRAIN = ("2025-12", "2026-09")      # selection: not worse than the median t
 SEL_PICK = "2026-10"                    # then the highest total in this month
 
 
+STRATS = ("mark", "mlp")
+PRIOR = REPO_ROOT / "data" / "phase4" / "mark_prior.parquet"
+
+
 def configs() -> dict[str, tuple[str, en.Settings]]:
     out = {"d_smile_iter1": ("smile", dataclasses.replace(en.ITER1, snapshots=True)),
-           "d_mlp_iter1": ("mlp", dataclasses.replace(en.ITER1, snapshots=True))}
-    for ov in ("none", "skip"):
-        for h in H_GRID:
-            for fee, kw in FEES.items():
-                out[f"g_mlp_{ov}_h{h:g}_{fee}"] = ("mlp", en.Settings(overlay=ov, h_vp=h, **kw))
+           "d_mlp_iter1": ("mlp", dataclasses.replace(en.ITER1, snapshots=True)),
+           "d_mark_iter1_prior": ("mark", en.ITER1)}
+    for st in STRATS:
+        for ov in ("none", "skip"):
+            for h in H_GRID:
+                for fee, kw in FEES.items():
+                    out[f"g_{st}_{ov}_h{h:g}_{fee}"] = (st, en.Settings(overlay=ov, h_vp=h, **kw))
     return out
+
+
+def prep() -> None:
+    """Deribit mark IV strictly before each event (src/mm/data.prior_mark), keyed by event row."""
+    ev = common_events()
+    pm = md.prior_mark(ev, mark_iv_table())
+    pm["row"] = ev["row"].to_numpy()
+    pm.to_parquet(PRIOR)
+    age = (ev["t"] - pm["mark_t_prior"])[pm["mark_t_prior"] >= 0] / 60_000
+    print(f"events {len(ev)}, with a prior mark within 1 h: {np.isfinite(pm['mark_iv_prior']).mean():.3f}, "
+          f"age median {age.median():.1f} min, 90% {age.quantile(0.9):.1f} min")
+
+
+def fair_value2(ev: pd.DataFrame, strategy: str) -> np.ndarray:
+    """mark: Deribit mark IV of the latest same-strike trade strictly before the order (at most
+    1 h old) priced at the order's forward and T; NaN (no quote) if none. Others: as before."""
+    if strategy != "mark":
+        return fair_value(ev, strategy)
+    pm = pd.read_parquet(PRIOR).set_index("row")["mark_iv_prior"]
+    iv = ev["row"].map(pm).to_numpy(float)
+    return en.coin_value(ev["F0"], ev["K"], ev["T"], iv, ev["is_call"])
 
 
 def run_one(name: str) -> dict:
@@ -65,7 +92,7 @@ def run_one(name: str) -> dict:
     delivery = pickle.load(open(REPO_ROOT / "data" / "phase4" / "delivery_prices.pkl", "rb"))
     funding = {c: mf.hourly_rate(c) for c in ("BTC", "ETH")}
     t0 = time.time()
-    r = en.Replay(ev, fair_value(ev, strategy), s, perp, marker, delivery, md.risk_params(), funding)
+    r = en.Replay(ev, fair_value2(ev, strategy), s, perp, marker, delivery, md.risk_params(), funding)
     r.run(md.ms(md.END))
     lines, daily = r.summary()
     RUNS.mkdir(parents=True, exist_ok=True)
@@ -74,7 +101,7 @@ def run_one(name: str) -> dict:
     pd.DataFrame(r.fill_rec, columns=["j", "q", "px"]).to_parquet(RUNS / f"{name}_fills.parquet")
     if s.snapshots:
         pickle.dump(r.snaps, open(RUNS / f"{name}_snaps.pkl", "wb"))
-    out = {"name": name, "strategy": strategy, "overlay": s.overlay, "h_vp": s.h_vp,
+    out = {"name": name, "strategy": strategy, "quotable": int(np.isfinite(fair_value2(ev, strategy)).sum()), "overlay": s.overlay, "h_vp": s.h_vp,
            "fee": "vip1" if s.option_fee == tf.VIP1 else "std", "fills": len(r.fills),
            **{f"blocked_{k}": v for k, v in r.blocked.items()}, "improved": r.n_improved,
            "hedges": r.n_hedges, "hedge_usd": r.hedge_usd, "seconds": round(time.time() - t0)}
@@ -276,7 +303,7 @@ def grid() -> None:
     g["eligible"] = g["total_dec_sep"] >= med
     best = g[g["eligible"]].sort_values("total_oct", ascending=False).iloc[0]
     g["selected"] = g["name"] == best["name"]
-    cols = ["name", "overlay", "h_vp", "fee", "fills", "total", "quoting", "spread", "adverse", "fees", "hedging",
+    cols = ["name", "strategy", "overlay", "h_vp", "fee", "quotable", "fills", "total", "quoting", "spread", "adverse", "fees", "hedging",
             "funding", "residual", "total_dec_sep", "total_oct", "eligible", "selected", "sharpe_daily_ann",
             "hedges", "improved", "blocked_unwind_side", "blocked_short_T"]
     g[cols].to_csv(RES / "phase4_iter2_grid.csv", index=False, float_format="%.6g")
@@ -300,6 +327,9 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "run":
         r = run_one(sys.argv[2])
         print({k: r[k] for k in ("name", "fills", "total", "seconds")}, flush=True)
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "prep":
+        prep()
         return
     if len(sys.argv) == 2 and sys.argv[1] == "diag":
         diag()

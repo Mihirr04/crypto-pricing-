@@ -349,3 +349,16 @@ def test_no_adding_in_expiries_under_three_days():
     a = preload(r, -1.0)                                  # already short 1: buying back is allowed
     r.run(T0 + 3_600_000 + 2000)
     assert r.blocked["short_T"] == 1 and a.n[0] == pytest.approx(0.0)
+
+
+def test_prior_mark_is_strictly_before_and_fresh():
+    from src.mm import data as md
+    ev = pd.DataFrame({"currency": ["BTC"] * 4, "expiry_ms": [EXP] * 4, "K": [100_000.0, 100_000.0, 100_000.0, 90_000.0],
+                       "t": [T0 + 1000, T0 + 2000, T0 + 2000 + 2 * 3_600_000, T0 + 5000]})
+    marks = pd.DataFrame({"currency": ["BTC"] * 3, "expiry_ms": [EXP] * 3, "K": [100_000.0, 100_000.0, 90_000.0],
+                          "t": [T0 + 1000, T0 + 1500, T0 + 5000], "mark_iv": [0.50, 0.55, 0.70]})
+    out = md.prior_mark(ev, marks)
+    assert np.isnan(out["mark_iv_prior"].iloc[0])          # only a mark at the order's own time
+    assert out["mark_iv_prior"].iloc[1] == pytest.approx(0.55)
+    assert np.isnan(out["mark_iv_prior"].iloc[2])          # latest mark older than 1 h
+    assert np.isnan(out["mark_iv_prior"].iloc[3])          # other strike's mark at the same ms excluded
