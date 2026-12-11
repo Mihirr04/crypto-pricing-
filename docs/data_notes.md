@@ -201,6 +201,10 @@ snapshots have gaps, and those gaps are permanent (the history API serves no quo
   least a stated minimum length. The minimum is fixed before any Phase 4 result is computed and
   reported with the results; stretches shorter than it are not used, and no gap is ever
   interpolated or forward-filled across.
+  *Superseded 2026-12-11 (`docs/phase4_design.md`):* the proposed replay is driven by the
+  backfilled trades, which are complete, not by quote snapshots, which exist only from
+  2026-11-28. Quote snapshots are used only where a design item says so (the strict-prior mark
+  variant), and the gap rule above still applies to them.
 - **The README will report total quote coverage** (covered / due slots per currency, the date
   range, and the hours usable after the minimum-stretch filter), from the views above.
 - Trades and 1s bars are not affected: the daily backfill rebuilds them from the history API.

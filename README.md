@@ -269,9 +269,12 @@ tables or tuning) but earlier choices were made with it in the data, so it is no
 clean holdout; data after 2026-12-10 is the clean test set. Labels ignore size, calibration
 drifts with the monthly base rate, and the tuning grid binds for the P&L regression.
 
-## Phase 4 (planned)
-Not started. Decisions already recorded in `docs/data_notes.md`: Phase 4 replays only contiguous
-stretches of covered quote slots.
+## Phase 4: market-making replay (current phase, design stage)
+Design proposal under review: `docs/phase4_design.md` (trade-driven replay, three fair-value
+strategies with a Phase 3 overlay, inventory limits, perpetual delta hedging, fees, P&L
+decomposition, sensitivity plan, final test on data after 2026-12-10 used once). No engine and
+no results yet. The replay is trade-driven because no historical order book exists; this
+replaces the earlier plan (`docs/data_notes.md`) to replay contiguous stretches of quote slots.
 
 ## Repository layout
     src/collect/   collector, backfill, health check, coverage and status
