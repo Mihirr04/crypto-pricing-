@@ -405,3 +405,87 @@ mark the mark strategy does not quote the order: 84.5% of the 2,275,853 events h
 age 0.7 min, 90th percentile 27.8 min). Effect reported by `d_mark_iter1_prior` (iteration-1
 settings) against the iteration-1 mark run. The grid is extended to the mark strategy (32 runs:
 mark and mlp) and the recorded selection rule is applied across both strategies.
+
+### 6c. Mark-fix comparison (iteration-1 settings, no overlay)
+
+| | mark, trade's own mark (iteration 1) | mark, strictly-prior mark |
+|---|---|---|
+| fills | 347,571 | 309,993 |
+| total | -1,642k | -1,821k |
+| spread | 1,453k | 1,685k |
+| adverse | -85k | -100k |
+| fees | -1,810k | -1,679k |
+| hedging | -224k | -197k |
+| residual | -964k | -1,511k |
+| of which model_gap | -836k | -940k |
+
+Quoting off the trade's own mark was a small lookahead advantage: with the mark known strictly
+before the order the strategy loses 178k more (11%) on 11% fewer fills (15.5% of orders have
+no mark in the prior hour and are not quoted). The conclusion of earlier iterations does not
+change: mark still loses least of the three strategies under the base settings, and the residual
+is the line that grew. All iteration-2 mark runs use the strictly-prior mark.
+
+### 6d. Sensitivity grid (2025-12 to 2026-10, thousands USD; Oct in thousands with one decimal)
+
+Quoting = spread + adverse + fees. Iteration-2 settings (unwind, T < 3 days rule, gamma limit).
+The last 9 mlp cells were run by the user in a separate PowerShell window with the same driver
+(the Claude Code memory guard stopped background runs); results are produced by the same code.
+
+| strategy | overlay | h (vp) | fee | fills | total | quoting | hedging | residual | funding | Dec-Sep | Oct | eligible |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| mark | none | 0.5 | std | 343,602 | -2,660 | -343 | -399 | -1,871 | -47 | -2,526 | -133.2 | no |
+| mark | none | 0.5 | vip1 | 342,176 | -2,252 | 48 | -353 | -1,901 | -46 | -2,148 | -103.5 | no |
+| mark | none | 1 | std | 163,605 | -969 | 255 | -116 | -1,091 | -17 | -951 | -18.4 | yes |
+| mark | none | 1 | vip1 | 162,800 | -795 | 410 | -104 | -1,086 | -16 | -778 | -17.2 | yes |
+| mark | none | 2 | std | 53,825 | -179 | 279 | -29 | -428 | -1 | -178 | -1.0 | yes |
+| mark | none | 2 | vip1 | 53,756 | -140 | 317 | -25 | -434 | 2 | -141 | 0.3 | yes |
+| mark | none | 4 | std | 14,345 | 20 | 109 | -8 | -84 | 3 | 19 | 0.8 | yes |
+| mark | none | 4 | vip1 | 14,348 | 27 | 115 | -7 | -84 | 3 | 25 | 1.0 | yes **selected** |
+| mark | skip | 0.5 | std | 314,346 | -2,179 | -392 | -360 | -1,401 | -26 | -2,075 | -103.7 | no |
+| mark | skip | 0.5 | vip1 | 313,991 | -1,803 | -58 | -315 | -1,406 | -23 | -1,713 | -89.2 | no |
+| mark | skip | 1 | std | 147,934 | -764 | 167 | -103 | -826 | -3 | -747 | -17.3 | yes |
+| mark | skip | 1 | vip1 | 147,653 | -617 | 305 | -90 | -832 | -0 | -603 | -14.2 | yes |
+| mark | skip | 2 | std | 48,929 | -105 | 216 | -24 | -300 | 3 | -105 | 0.7 | yes |
+| mark | skip | 2 | vip1 | 48,934 | -81 | 247 | -22 | -310 | 4 | -82 | 0.9 | yes |
+| mark | skip | 4 | std | 13,335 | 25 | 82 | -6 | -55 | 4 | 25 | 0.3 | yes |
+| mark | skip | 4 | vip1 | 13,341 | 30 | 86 | -5 | -55 | 4 | 30 | 0.6 | yes |
+| mlp | none | 0.5 | std | 487,887 | -8,255 | -3,247 | -1,127 | -3,740 | -141 | -7,434 | -821.2 | no |
+| mlp | none | 0.5 | vip1 | 486,653 | -7,547 | -2,688 | -980 | -3,748 | -130 | -6,765 | -781.6 | no |
+| mlp | none | 1 | std | 298,242 | -4,908 | -1,292 | -714 | -2,854 | -48 | -4,475 | -433.2 | no |
+| mlp | none | 1 | vip1 | 297,042 | -4,443 | -910 | -631 | -2,859 | -42 | -4,067 | -375.7 | no |
+| mlp | none | 2 | std | 124,494 | -1,600 | 416 | -293 | -1,704 | -19 | -1,561 | -39.4 | no |
+| mlp | none | 2 | vip1 | 124,254 | -1,429 | 534 | -259 | -1,691 | -14 | -1,396 | -33.4 | no |
+| mlp | none | 4 | std | 34,309 | -361 | 462 | -73 | -740 | -11 | -358 | -3.6 | yes |
+| mlp | none | 4 | vip1 | 34,241 | -330 | 485 | -64 | -740 | -11 | -327 | -2.6 | yes |
+| mlp | skip | 0.5 | std | 457,157 | -7,754 | -3,145 | -1,093 | -3,365 | -150 | -7,024 | -730.1 | no |
+| mlp | skip | 0.5 | vip1 | 456,591 | -7,103 | -2,636 | -961 | -3,371 | -136 | -6,404 | -699.4 | no |
+| mlp | skip | 1 | std | 279,638 | -4,508 | -1,229 | -703 | -2,535 | -41 | -4,118 | -390.3 | no |
+| mlp | skip | 1 | vip1 | 278,544 | -4,064 | -874 | -620 | -2,531 | -39 | -3,705 | -358.9 | no |
+| mlp | skip | 2 | std | 115,902 | -1,439 | 330 | -288 | -1,466 | -15 | -1,403 | -36.1 | no |
+| mlp | skip | 2 | vip1 | 115,797 | -1,279 | 443 | -256 | -1,456 | -10 | -1,252 | -26.7 | no |
+| mlp | skip | 4 | std | 31,484 | -289 | 408 | -71 | -617 | -8 | -285 | -4.2 | yes |
+| mlp | skip | 4 | vip1 | 31,423 | -256 | 432 | -63 | -617 | -8 | -253 | -3.0 | yes |
+
+Selection (rule of section 6): grid median of the Dec-Sep total = -1,102k; 16 cells are not below
+it; the highest October total among them is **mark, overlay none, h = 4 vp, VIP1 fees** (+1.0k in
+October, +25.5k Dec-Sep, +26.5k total, 14,348 fills). Frozen in `config/phase4_frozen.json`.
+
+Readings, stated plainly:
+- Only the widest half-spread (4 vp) with the mark strategy makes money in development, and
+  barely: +27k over 11 months on 14k fills, daily Sharpe about 0. Every mlp cell loses; every
+  half-spread of 2 vp or less loses for both strategies.
+- Widening the spread helps monotonically: the residual (vol re-mark plus model gap) shrinks
+  faster than the spread captured, consistent with the vol adverse selection of section 6a:
+  quoting less often and further from the mark is the only defence the current fair values have.
+- The October pick is decided by small differences (1.0k vs 0.9k vs 0.8k); October alone is a noisy
+  tiebreak, as noted in advance. The VIP1 and Standard versions of the chosen cell differ by 7k
+  over 11 months.
+- The fee tier is a property of the account's volume, not a choice: the frozen config assumes
+  VIP1 fees. At about 1,300 fills a month of 1 BTC / 10 ETH this book may not reach Deribit's VIP1
+  volume threshold, so the Standard-fee result (+19.6k) is the conservative reading.
+- The overlay (skip) raises the total in every pair: mlp by 72k to 501k, mark by 3k to 481k
+  (largest at tight spreads, where there are most fills to skip). Its gain over random skipping was
+  small in iteration 1 and is not re-measured here; the rule still picked overlay none by October.
+- An interviewer would read this as: the market-making layer works mechanically (inventory,
+  hedging and limits are controlled), but neither fair value beats Deribit's own mark, so the
+  only profitable setting is to quote wide and trade rarely.

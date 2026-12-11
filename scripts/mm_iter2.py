@@ -17,7 +17,9 @@ Runs (data/phase4/runs_iter2/):
 from __future__ import annotations
 
 import dataclasses
+import gc
 import json
+import os
 import pickle
 import subprocess
 import sys
@@ -82,9 +84,17 @@ def fair_value2(ev: pd.DataFrame, strategy: str) -> np.ndarray:
     return en.coin_value(ev["F0"], ev["K"], ev["T"], iv, ev["is_call"])
 
 
+ENGINE_COLS = ["t", "side", "currency", "instrument_name", "K", "is_call", "expiry_ms", "F0", "T", "smile_iv",
+               "price", "amount", "p0", "iv_60", "F_60m", "F_60s", "score_gbm_qt", "qt_thr"]
+
+
 def run_one(name: str) -> dict:
     strategy, s = configs()[name]
-    ev = common_events()
+    ev = common_events()                               # runs the no-lookahead checks on the full table
+    fv = fair_value2(ev, strategy)
+    if os.environ.get("MM_TRIM", "1") == "1":          # keep only what the engine reads (memory)
+        ev = ev[ENGINE_COLS].astype({"currency": "category", "instrument_name": "category"})
+        gc.collect()
     perp = {c: md.perp_series(c) for c in ("BTC", "ETH")}
     sm = md.smile_table()
     marker = md.Marker(sm, perp)
@@ -92,7 +102,7 @@ def run_one(name: str) -> dict:
     delivery = pickle.load(open(REPO_ROOT / "data" / "phase4" / "delivery_prices.pkl", "rb"))
     funding = {c: mf.hourly_rate(c) for c in ("BTC", "ETH")}
     t0 = time.time()
-    r = en.Replay(ev, fair_value2(ev, strategy), s, perp, marker, delivery, md.risk_params(), funding)
+    r = en.Replay(ev, fv, s, perp, marker, delivery, md.risk_params(), funding)
     r.run(md.ms(md.END))
     lines, daily = r.summary()
     RUNS.mkdir(parents=True, exist_ok=True)
@@ -101,12 +111,14 @@ def run_one(name: str) -> dict:
     pd.DataFrame(r.fill_rec, columns=["j", "q", "px"]).to_parquet(RUNS / f"{name}_fills.parquet")
     if s.snapshots:
         pickle.dump(r.snaps, open(RUNS / f"{name}_snaps.pkl", "wb"))
-    out = {"name": name, "strategy": strategy, "quotable": int(np.isfinite(fair_value2(ev, strategy)).sum()), "overlay": s.overlay, "h_vp": s.h_vp,
+    out = {"name": name, "strategy": strategy, "quotable": int(np.isfinite(fv).sum()), "overlay": s.overlay, "h_vp": s.h_vp,
            "fee": "vip1" if s.option_fee == tf.VIP1 else "std", "fills": len(r.fills),
            **{f"blocked_{k}": v for k, v in r.blocked.items()}, "improved": r.n_improved,
            "hedges": r.n_hedges, "hedge_usd": r.hedge_usd, "seconds": round(time.time() - t0)}
     out.update(en.decompose(lines, daily))
     out.update(en.metrics(daily))
+    import psutil
+    out["peak_private_gb"] = round(psutil.Process().memory_info().peak_pagefile / 2 ** 30, 2)
     pd.DataFrame([out]).to_csv(RUNS / f"{name}_summary.csv", index=False)
     return out
 
@@ -337,15 +349,25 @@ def main() -> None:
     if len(sys.argv) == 2 and sys.argv[1] == "grid":
         grid()
         return
-    procs = []
-    for name in configs():
-        if (RUNS / f"{name}_summary.csv").exists():
-            continue
-        procs.append(subprocess.Popen([sys.executable, "-u", "-m", "scripts.mm_iter2", "run", name], cwd=REPO_ROOT))
-        if len(procs) >= 2:                        # about 4 GB committed per run
-            procs.pop(0).wait()
-    for p in procs:
-        p.wait()
+    # 2 replays at a time (about 3.8 GB each); if available RAM falls below 1.5 GB, drop to 1 at a
+    # time for the rest (running replays are never killed, no new one starts until one finishes).
+    import psutil
+    todo = [n for n in configs() if not (RUNS / f"{n}_summary.csv").exists()]
+    print(f"{len(todo)} runs to do", flush=True)
+    procs, limit = [], 2
+    while todo or procs:
+        procs = [p for p in procs if p.poll() is None]
+        avail = psutil.virtual_memory().available / 2 ** 30
+        if limit == 2 and avail < 1.5:
+            limit = 1
+            print(f"{time.strftime('%H:%M:%S')} available RAM {avail:.2f} GB < 1.5 GB: dropping to 1 at a time", flush=True)
+        if todo and len(procs) < limit:
+            name = todo.pop(0)
+            print(f"{time.strftime('%H:%M:%S')} start {name} (running {len(procs) + 1}, avail {avail:.2f} GB)", flush=True)
+            procs.append(subprocess.Popen([sys.executable, "-u", "-m", "scripts.mm_iter2", "run", name], cwd=REPO_ROOT))
+            time.sleep(90)                         # let it load before judging memory again
+        else:
+            time.sleep(10)
 
 
 if __name__ == "__main__":

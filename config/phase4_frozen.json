@@ -1,0 +1,72 @@
+{
+  "frozen": "2026-12-11",
+  "selected_run": "g_mark_none_h4_vip1",
+  "strategy": "mark",
+  "rule": "highest total P&L in 2026-10 among grid configurations whose total over 2025-12 to 2026-09 is not below the grid median (-1101572 USD)",
+  "settings": {
+    "h_vp": 4.0,
+    "size": {
+      "BTC": 1.0,
+      "ETH": 10.0
+    },
+    "delta_limit": {
+      "BTC": 5.0,
+      "ETH": 50.0
+    },
+    "vega_limit": {
+      "BTC": 20000.0,
+      "ETH": 10000.0
+    },
+    "band": {
+      "BTC": 0.5,
+      "ETH": 5.0
+    },
+    "haircut": 1.0,
+    "overlay": "none",
+    "widen_w": 1.0,
+    "random_seed": 0,
+    "option_fee": [
+      0.00025,
+      0.1042
+    ],
+    "delivery_fee": 0.00015,
+    "perp_taker": 0.0003,
+    "perp_tick": {
+      "BTC": 0.5,
+      "ETH": 0.05
+    },
+    "perp_contract": {
+      "BTC": 10.0,
+      "ETH": 1.0
+    },
+    "hedge_latency_ms": 100,
+    "hedge_check_ms": 60000,
+    "skew": true,
+    "skew_clip": 2.0,
+    "tau_days": 1.0,
+    "gamma_limit": {
+      "BTC": 5.0,
+      "ETH": 50.0
+    },
+    "size_ramp": true,
+    "ramp_start": 0.5,
+    "lot": {
+      "BTC": 0.1,
+      "ETH": 1.0
+    },
+    "band_mode": "ww",
+    "band_min": {
+      "BTC": 0.1,
+      "ETH": 1.0
+    },
+    "band_cap": 0.5,
+    "funding": true,
+    "season_ms": 60000,
+    "remark_ms": 300000,
+    "unwind": true,
+    "unwind_unit": 0.1,
+    "unwind_max_ticks": 10,
+    "min_T_add_days": 3.0,
+    "snapshots": false
+  }
+}
