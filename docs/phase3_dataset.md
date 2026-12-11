@@ -589,13 +589,15 @@ was committed to this file before any label under it was computed.
 |---|---|---|
 | maker fee | 0.03% of the underlying = 0.0003 coin per contract (1 contract = 1 coin) | Deribit API `public/get_instruments`, field `maker_commission` = 0.0003 on all 41,861 BTC and ETH options seen 2026-11-28 to 2026-12-10 (`instruments` table) |
 | taker fee | 0.0003 coin per contract | same, `taker_commission` = 0.0003 |
-| cap | fee per contract = min(0.0003, 0.125 x option price), maker and taker alike | secondary sources (e.g. [Cryptohead, Deribit review](https://cryptohead.io/deribit-review/): "MIN(0.0003 BTC, 0.125 x option price) x contracts"). Deribit's official fee page ([support.deribit.com](https://support.deribit.com/hc/en-us/articles/25944746248989)) refused automated access (HTTP 403) on 2026-12-10, so the cap is **not verified against the official page** |
+| cap | fee per contract = min(0.0003, 0.125 x option price), maker and taker alike | **Primary (verified by the author on 2026-12-11):** Deribit's official fee schedule, [support.deribit.com article 25944746248989](https://support.deribit.com/hc/en-us/articles/25944746248989), and [insights.deribit.com](https://insights.deribit.com): Standard tier options 3 bps maker, 3 bps taker, 12.5% premium cap. These match the values used, so no label was recomputed. (Before the check: secondary sources only, e.g. [Cryptohead](https://cryptohead.io/deribit-review/); the official page refused automated access, HTTP 403.) |
 | maker rebate | none for regular accounts (no source mentions one; VIP tiers lower the maker fee) | as above |
 | delivery fee | about 0.015% at expiry (secondary sources) | not relevant to a 60 s markout |
 | tick | 0.0001 coin; 0.0005 coin for prices >= 0.005 coin | `instruments.tick_size`, `tick_size_steps` (`above_price` 0.005), identical for every BTC and ETH option |
 
-Assumptions: the base (non-VIP) fee applies to the maker, which is the largest fee, so it gives
-the lowest threshold and the most toxic labels. The API rates were observed only from 2026-11-28
+Assumptions: **the label uses Standard-tier fees.** A real market maker would be on a VIP tier
+with a lower fee and a lower cap (e.g. VIP1 about 2.5 bps with a cap of about 10.42% of the
+premium). The Standard fee is the largest, so it gives the lowest threshold and the most toxic
+labels; a VIP1 sensitivity is reported in the final round and does not change the label. The API rates were observed only from 2026-11-28
 and are assumed to hold for the whole sample. Block and combo fees are irrelevant (those trades
 are excluded).
 
@@ -1001,3 +1003,23 @@ will model quotes, fills and hedging.
   ignores edge, fee and size.
 - Calibration drifts with the monthly base rate.
 - Tuning is a small grid on one inner split per fold.
+
+## Final round (2026-12-11)
+
+### Holdout procedure (frozen before November was read)
+
+Written and committed before `src/models/toxic_holdout.py` was run. The script refuses to run
+a second time (marker file `results/phase3_holdout_RUN.txt`).
+- Test: 2026-11-01 to 2026-12-01 UTC. Cutoff = test start - 5 min. Train: every labelled OTM
+  order with t < cutoff. Data from 2026-12-01 on is not read.
+- Label: Standard-tier break-even rule, the half-spread table from OTM trades in
+  [cutoff - 30 d, cutoff).
+- Models, each fitted once on the whole training set with the procedure used on the folds:
+  lr_signed (logistic regression on the 16 signed-model features), gbm (LightGBM classifier,
+  hyperparameters chosen by the same inner split and grid), gbm_pnl (LightGBM Huber regression of
+  a (e - fee - m), same inner split and grid).
+- Metrics: PR-AUC with cluster-bootstrap SE, precision, recall and lift at the top 10% and 20%,
+  paired PR-AUC difference gbm - lr_signed, Brier score and ECE, skip economics beyond a random
+  skip (markout, edge and fee parts).
+- **No change of any kind is made after the November results are seen.** Whatever they are,
+  they are reported as they come out.

@@ -45,8 +45,10 @@ MIN_LABEL_COVERAGE = 0.99
 DATA_START_MS = td.START_MS
 PRIMARY = "60s"
 # Deribit options fees and ticks (docs/phase3_dataset.md, "Fee-inclusive break-even threshold").
-MAKER_FEE_COIN = 0.0003       # 0.03% of the underlying per contract (API maker_commission)
-FEE_CAP_SHARE = 0.125         # fee per contract <= 12.5% of the option price (secondary sources)
+MAKER_FEE_COIN = 0.0003       # Standard tier: 3 bps of the underlying per contract (official schedule)
+FEE_CAP_SHARE = 0.125         # Standard tier: fee per contract <= 12.5% of the option price
+STANDARD = (MAKER_FEE_COIN, FEE_CAP_SHARE)
+VIP1 = (0.00025, 0.1042)      # sensitivity only: VIP1 maker about 2.5 bps, cap about 10.42%
 TICK_SMALL, TICK_LARGE, TICK_STEP_PRICE = 0.0001, 0.0005, 0.005   # coin; larger tick from 0.005
 RULES = ("breakeven", "effective")  # current rule; third-round rule (effective spread, no fees)
 
@@ -169,9 +171,10 @@ def halfspread_table(trades: pd.DataFrame, cutoff_ms: int, window_ms: int = HS_W
     return tab
 
 
-def maker_fee_coin(price) -> np.ndarray:
-    """Maker fee per contract, coin: min(0.0003, 12.5% of the option price)."""
-    return np.minimum(MAKER_FEE_COIN, FEE_CAP_SHARE * np.asarray(price, float))
+def maker_fee_coin(price, tier: tuple[float, float] = STANDARD) -> np.ndarray:
+    """Maker fee per contract, coin: min(rate, cap x option price). Standard: min(0.0003, 0.125 p)."""
+    rate, cap = tier
+    return np.minimum(rate, cap * np.asarray(price, float))
 
 
 def tick_coin(price) -> np.ndarray:
@@ -179,11 +182,11 @@ def tick_coin(price) -> np.ndarray:
     return np.where(np.asarray(price, float) >= TICK_STEP_PRICE, TICK_LARGE, TICK_SMALL)
 
 
-def breakeven_threshold(h_vp, vega_coin, price) -> np.ndarray:
+def breakeven_threshold(h_vp, vega_coin, price, tier: tuple[float, float] = STANDARD) -> np.ndarray:
     """Maker's break-even markout, coin per contract: max(h / 100 * vega - fee, tick).
     NaN where h is NaN (no table value)."""
     H = np.asarray(h_vp, float) / 100 * np.asarray(vega_coin, float)
-    thr = np.maximum(H - maker_fee_coin(price), tick_coin(price))
+    thr = np.maximum(H - maker_fee_coin(price, tier), tick_coin(price))
     return np.where(np.isfinite(H), thr, np.nan)
 
 
@@ -195,7 +198,7 @@ def lookup_h(orders: pd.DataFrame, table: pd.DataFrame) -> np.ndarray:
 
 
 def fold_labels(orders: pd.DataFrame, table: pd.DataFrame, rule: str = "breakeven",
-                scale: float = 1.0) -> pd.DataFrame:
+                scale: float = 1.0, tier: tuple[float, float] = STANDARD) -> pd.DataFrame:
     """Threshold (coin and vol points) and toxic_N for every order under one fold's table.
 
     rule 'breakeven' (current): threshold = max(h / 100 * vega_coin_w - maker fee, tick), fee and
@@ -206,7 +209,7 @@ def fold_labels(orders: pd.DataFrame, table: pd.DataFrame, rule: str = "breakeve
     h = lookup_h(orders, table)
     vega = orders["vega_coin_w"].to_numpy(float)
     if rule == "breakeven":
-        thr = breakeven_threshold(h, vega, orders["price"].to_numpy(float))
+        thr = breakeven_threshold(h, vega, orders["price"].to_numpy(float), tier)
     elif rule == "effective":
         thr = h / 100 * vega
     else:
@@ -216,7 +219,7 @@ def fold_labels(orders: pd.DataFrame, table: pd.DataFrame, rule: str = "breakeve
                        index=orders.index)
     if rule == "breakeven":
         H = h / 100 * vega
-        out["floor_binds"] = np.where(np.isfinite(H), (H - maker_fee_coin(orders["price"]) <=
+        out["floor_binds"] = np.where(np.isfinite(H), (H - maker_fee_coin(orders["price"], tier) <=
                                                        tick_coin(orders["price"])).astype(float), np.nan)
     for name in td.HORIZONS:
         mk = orders[f"markout_{name}"].to_numpy(float)

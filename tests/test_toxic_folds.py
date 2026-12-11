@@ -240,3 +240,11 @@ def test_inner_split_no_overlap_and_gap():
     span = f.cutoff - t[train].min()
     assert t[val].min() == pytest.approx(f.cutoff - 0.2 * span, abs=60_000)    # last 20% of period
     assert val.sum() == pytest.approx(0.2 * train.sum(), rel=0.01)
+
+
+def test_vip1_fee_tier():
+    # VIP1: min(0.00025, 10.42% of price). Cap binds below a price of 0.0024.
+    np.testing.assert_allclose(tf.maker_fee_coin([0.001, 0.02], tf.VIP1), [0.0001042, 0.00025])
+    # H = 0.0008 at price 0.02: Standard 0.0005 (= tick floor), VIP1 0.00055 (above the floor).
+    np.testing.assert_allclose(tf.breakeven_threshold([0.16], [0.5], [0.02]), [0.0005])
+    np.testing.assert_allclose(tf.breakeven_threshold([0.16], [0.5], [0.02], tf.VIP1), [0.00055])

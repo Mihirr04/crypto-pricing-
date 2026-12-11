@@ -43,30 +43,38 @@ SEED = 0
 CAL_BINS = 10
 
 
-def lgb_params(learning_rate: float, max_depth: int, min_child_samples: int) -> dict:
-    return {"objective": "binary", "learning_rate": learning_rate, "max_depth": max_depth,
+CLASSIFIER = {"objective": "binary", "metric": "average_precision"}
+
+
+def lgb_params(learning_rate: float, max_depth: int, min_child_samples: int, task: dict | None = None) -> dict:
+    """task: objective and metric (default the classifier), plus any objective parameters."""
+    return {**(task or CLASSIFIER), "learning_rate": learning_rate, "max_depth": max_depth,
             "num_leaves": min(2 ** max_depth - 1, 63), "min_child_samples": min_child_samples,
-            "metric": "average_precision", "verbose": -1, "num_threads": N_THREADS, "seed": SEED,
-            "deterministic": True, "force_row_wise": True}
+            "verbose": -1, "num_threads": N_THREADS, "seed": SEED, "deterministic": True,
+            "force_row_wise": True}
 
 
-def tune_and_fit(X: pd.DataFrame, y: np.ndarray, inner: np.ndarray, val: np.ndarray, log=print):
-    """(final booster on all of X, tuning table). inner/val are boolean masks over X's rows."""
+def tune_and_fit(X: pd.DataFrame, y: np.ndarray, inner: np.ndarray, val: np.ndarray, log=print,
+                 task: dict | None = None, higher_better: bool = True):
+    """(final booster on all of X, tuning table). inner/val are boolean masks over X's rows. The
+    config with the best validation metric (task's metric; higher or lower is better) wins."""
+    task = task or CLASSIFIER
     rows, best = [], None
     dtr = lgb.Dataset(X[inner], y[inner], free_raw_data=False)
     dva = lgb.Dataset(X[val], y[val], reference=dtr, free_raw_data=False)
     for lr, depth, mcs in itertools.product(*GRID.values()):
-        p = lgb_params(lr, depth, mcs)
+        p = lgb_params(lr, depth, mcs, task)
         t0 = time.time()
         b = lgb.train(p, dtr, MAX_TREES, valid_sets=[dva],
                       callbacks=[lgb.early_stopping(PATIENCE, verbose=False)])
-        ap = b.best_score["valid_0"]["average_precision"]
+        score = b.best_score["valid_0"][task["metric"]]
         rows.append({"learning_rate": lr, "max_depth": depth, "min_child_samples": mcs,
-                     "best_iter": b.best_iteration, "val_ap": ap, "secs": round(time.time() - t0, 1)})
-        if best is None or ap > best[0]:
-            best = (ap, p, b.best_iteration)
+                     "best_iter": b.best_iteration, "val_metric": score, "secs": round(time.time() - t0, 1)})
+        better = best is None or (score > best[0] if higher_better else score < best[0])
+        if better:
+            best = (score, p, b.best_iteration)
     _, p, n_iter = best
-    log(f"  best {dict((k, p[k]) for k in GRID)} trees {n_iter} val AP {best[0]:.4f}")
+    log(f"  best {dict((k, p[k]) for k in GRID)} trees {n_iter} val {task['metric']} {best[0]:.6g}")
     final = lgb.train(p, lgb.Dataset(X, y), n_iter)
     return final, pd.DataFrame(rows)
 
