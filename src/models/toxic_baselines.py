@@ -39,6 +39,28 @@ MODEL_FEATURES = FEATURES + [MISSING_INDICATOR]
 LOG_FEATURES = {"size_ratio": np.log, "secs_since_last": np.log1p}
 RIDGE = 1.0
 DATM_COLS = ["d_atm_iv_1h", MISSING_INDICATOR]   # dropped together in the ablation
+# Signed by the taker's direction d = side x sign(delta) (fifth round). Unsigned versions are kept.
+SIGNED_SOURCES = ["perp_ret_1m", "perp_ret_5m", "flow_imb_5m"]
+SIGNED = [f"{c}_signed" for c in SIGNED_SOURCES]
+SIGNED_FEATURES = MODEL_FEATURES + SIGNED
+
+
+def taker_direction(side, is_call) -> np.ndarray:
+    """d = side x sign(delta): +1 if the taker gains when the underlying rises (call buy, put
+    sell), -1 if they gain when it falls (put buy, call sell). side = +1 taker buy, -1 sell."""
+    return np.asarray(side, float) * np.where(np.asarray(is_call, bool), 1.0, -1.0)
+
+
+def add_signed_features(df: pd.DataFrame) -> pd.DataFrame:
+    """x_signed = d x x for perp_ret_1m, perp_ret_5m, flow_imb_5m. For a return, x_signed > 0
+    means the taker trades with the recent move (bets on continuation). For flow_imb_5m (net
+    option buying, calls and puts together) it means the taker's direction agrees with the sign
+    of recent net option buying, scaled by d."""
+    out = df.copy()
+    d = taker_direction(out["side"], out["is_call"])
+    for c in SIGNED_SOURCES:
+        out[f"{c}_signed"] = d * out[c].astype(float)
+    return out
 
 
 def add_missing_indicator(df: pd.DataFrame) -> pd.DataFrame:
@@ -59,20 +81,29 @@ class Prep:
     std: np.ndarray
 
 
-def design(df: pd.DataFrame, prep: Prep | None = None) -> tuple[np.ndarray, Prep]:
-    """Standardized design matrix (no intercept column) and the stats it used. prep None: fit the
-    stats on df (training rows); otherwise apply the given training stats."""
-    d = add_missing_indicator(df[FEATURES])
+def feature_frame(df: pd.DataFrame, features: list[str] = MODEL_FEATURES) -> pd.DataFrame:
+    """Model inputs before imputation and scaling: missing indicator, signed features, logs.
+    NaNs other than d_atm_iv_1h remain (trees use them; design() imputes for the LR)."""
+    d = add_missing_indicator(df[FEATURES + ["is_call"]])
+    d = add_signed_features(d)
     for c, f in LOG_FEATURES.items():
         d[c] = f(d[c].astype(float))
-    impute = [c for c in FEATURES if c != "d_atm_iv_1h"]       # d_atm has its indicator
+    return d[features]
+
+
+def design(df: pd.DataFrame, prep: Prep | None = None,
+           features: list[str] = MODEL_FEATURES) -> tuple[np.ndarray, Prep]:
+    """Standardized design matrix (no intercept column) and the stats it used. prep None: fit the
+    stats on df (training rows); otherwise apply the given training stats."""
+    d = feature_frame(df, features)
+    impute = [c for c in features if c not in DATM_COLS]       # d_atm has its indicator
     if prep is None:
         med = {c: float(d[c].median()) for c in impute}
     else:
         med = prep.medians
     for c in impute:
         d[c] = d[c].fillna(med[c])
-    X = d[MODEL_FEATURES].to_numpy(float)
+    X = d[features].to_numpy(float)
     if prep is None:
         mu, sd = X.mean(axis=0), X.std(axis=0)
         sd = np.where(sd > 0, sd, 1.0)

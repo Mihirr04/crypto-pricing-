@@ -301,6 +301,26 @@ def fold_report(orders: pd.DataFrame, trades: pd.DataFrame, plan: list[Fold]) ->
     return folds, pd.concat(tables, ignore_index=True)
 
 
+INNER_VAL_SHARE = 0.2
+
+
+def inner_split(t: np.ndarray, train: np.ndarray, cutoff_ms: int, val_share: float = INNER_VAL_SHARE,
+                gap_ms: int = SPLIT_GAP_MS) -> tuple[np.ndarray, np.ndarray]:
+    """Time-based validation split inside one fold's training set, for tuning only.
+
+    Training period [t0, c), t0 = first training order, c = fold cutoff. Validation = training
+    orders with t in [v, c), v = c - val_share (c - t0) (the last 20% of the period). Inner train
+    = training orders with t < v - gap_ms, so no inner-train label window (horizon <= 5 min)
+    reaches into validation. Validation ends before c, so it never touches the test month.
+    """
+    t = np.asarray(t, np.int64)
+    t0 = int(t[train].min())
+    v = int(cutoff_ms - val_share * (cutoff_ms - t0))
+    val = train & (t >= v) & (t < cutoff_ms)
+    inner = train & (t < v - gap_ms)
+    return inner, val
+
+
 def usable_folds(folds: pd.DataFrame, plan: list[Fold]) -> list[Fold]:
     ok = set(folds.loc[(folds["role"] == "fold") & (folds["usable"] == True), "month"])  # noqa: E712
     return [f for f in walk_forward_folds(plan) if f.name in ok]

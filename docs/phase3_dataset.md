@@ -750,3 +750,254 @@ k -0.087, d_atm_iv_1h +0.084, perp_ret_5m -0.066, flow_imb_5m +0.035, size_ratio
   model cannot express "the taker trades with the move". Signed versions should come before the
   XGBoost comparison, or LR is handicapped.
 - The mark vs mid check has 761 trades. It is underpowered.
+
+## Fifth round (2026-12-11)
+
+### 1. What the label is in practice
+
+**The label is "the 60 s markout against the maker is more than one tick".** The fee-inclusive
+break-even threshold max(H - fee, tick) equals the tick for 99.8 to 100% of test orders in every
+fold. Of 2,370,702 labelled test orders in the 10 usable folds, H - fee is above the tick for
+0.00% of BTC orders and 0.1% of ETH orders. By tenor and by moneyness bucket, the largest share
+is 0.8% (ETH, k/sqrt(T) > 1).
+
+**Why.** The maker's edge after fees, H - fee, is negative for the typical order, not merely
+small. The fourth-round wording "H is about the size of the fee" was too loose:
+
+| currency | T bucket (days) | orders | share H - fee > tick | median H (vp) | median fee (vp) | median tick (vp) | median fee / H |
+|---|---|---|---|---|---|---|---|
+| BTC | [1, 7) | 614,877 | 0.00% | 0.29 | 1.13 | 1.31 | 3.9 |
+| BTC | [7, 30) | 529,606 | 0.00% | 0.09 | 0.55 | 0.73 | 4.8 |
+| BTC | [30, 90) | 364,672 | 0.00% | 0.05 | 0.29 | 0.42 | 5.6 |
+| BTC | [90, inf) | 206,197 | 0.00% | 0.03 | 0.16 | 0.25 | 5.1 |
+| ETH | [1, 7) | 314,231 | 0.00% | 0.60 | 1.27 | 1.45 | 2.2 |
+| ETH | [7, 30) | 195,331 | 0.00% | 0.23 | 0.53 | 0.78 | 3.1 |
+| ETH | [30, 90) | 93,872 | 0.40% | 0.13 | 0.31 | 0.46 | 2.4 |
+| ETH | [90, inf) | 51,916 | 0.52% | 0.03 | 0.16 | 0.27 | 2.8 |
+
+(`scripts/floor_share.py`, `results/phase3_floor_share_by_tenor.csv` and `_by_moneyness.csv`.)
+The effective half-spread measured against the mark is 2 to 6 times smaller than the fee, and
+the fee is itself close to one tick. So H - fee < 0 < tick, and the floor decides. Two caveats:
+H is measured against the mark, which on traded instruments sits toward the side the taker hits
+(section 2), so H against the true mid is larger; and the fee is 0.0003 coin per contract, which
+in vol points is large for short-dated options with small vega.
+
+**Consequence.** The per-fold half-spread tables do not change the label. They are kept because
+they are cheap, tested and would matter under a different fee tier (e.g. a VIP maker rate) or a
+different reference price. The label can be stated plainly as markout_60s > tick(price).
+
+Folds: `results/phase3_folds.csv` has 10 distinct walk-forward folds (2026-01 to 2026-10), each
+once, all usable. The tables in this document list each month once.
+
+### 2. Why the snapshot mark gave a median half-spread of 0.017 vp vs 0.158 vp from mid
+
+Data: the 761 December OTM trades with a book-summary snapshot of the same instrument at most
+5 min earlier (`scripts/label_sensitivity.py`).
+
+Checks:
+- **Units.** All references are coin prices from the same pipeline (IV solved at the snapshot's
+  underlying price, repriced at the trade's F0). Not the cause.
+- **Which mark.** option_quotes.mark_price is the book summary's mark_price (collector
+  `option_quote_row`); the trade mark is the trade record's mark_price. On these trades they
+  agree to 0.04 to 0.12 quoted half-spreads (median, side-signed). Not the cause.
+- **Timestamp alignment and staleness.** The snapshot is matched backward on its
+  creation_timestamp, never after the trade. Median age 104 s. The gap is not a staleness
+  effect: it is largest for the freshest snapshots (age <= 30 s, 135 trades), where the median
+  side-signed s (mid - mark) is -0.67 quoted half-spreads.
+- **Repricing.** Moving the snapshot reference from (snapshot underlying, snapshot T) to the
+  trade's (F0, T) shifts each h by a median 0.26 vp in absolute value (F0 / snapshot underlying
+  - 1: p10 -20 bp, p90 +17 bp). It lowers both mid and mark h by a similar amount (raw, unrepriced
+  medians: mid 0.34 vp, snapshot mark 0.23 vp, trade mark 0.11 vp). It adds noise but does not
+  create the mid vs mark gap.
+
+**Cause.** Deribit's mark is a model (volatility surface) price, not the book mid. On traded
+instruments it is off mid by a median 0.41 quoted half-spreads, and **toward the side the taker
+hits**: for taker buys the mark is above mid (median +0.40 half-spreads), for taker sells close
+to or below it. So s (price - mark) is smaller than s (price - mid). Takers buy options whose
+book is cheap relative to the surface and sell those that are rich. Measured against mark the
+maker seems to earn little spread; measured against mid it earns more. The earlier finding that
+mark is close to mid (round 3, median (mark - mid) / half-spread of 0.00 to 0.02) was over all
+quoted instruments, not traded ones, and is unsigned: the side-signed deviation on traded
+instruments is what matters.
+
+**Implication (no change made).** H from trade marks understates the maker's edge against mid by
+roughly 0.1 to 0.2 vp. With the fee at 0.3 to 1.3 vp the floor still binds, so the label is
+unaffected. The economic check (section 5) uses edge against mark and is therefore
+conservative for the maker. The sample is 761 trades from 9 days; a check on Nov 28 to Dec 9 with
+complete 5-minute snapshots (once the collector runs reliably) would settle the size of the bias.
+
+### 3. Signed features (`src/models/toxic_baselines.py`)
+
+Taker direction d = side x sign(delta): +1 for a call buy or put sell (the taker gains if the
+underlying rises), -1 for a put buy or call sell. New features x_signed = d x x for
+perp_ret_1m, perp_ret_5m and flow_imb_5m; the unsigned versions stay. For a return,
+x_signed > 0 means the taker trades with the move (bets on continuation). flow_imb_5m is net
+option buying over all options of the currency (calls and puts together), so its signed version
+is "the taker's direction agrees with recent net option buying", not a direction of the
+underlying. A delta-weighted flow (sum of d x amount) would be the cleaner directional flow; not
+built here. All inputs use data before t, as before.
+
+Logistic regression with the signed features (`lr_signed`) vs the fourth-round LR (`lr`), 60 s,
+paired cluster-bootstrap z on PR-AUC:
+
+| fold | PR-AUC lr | PR-AUC lr_signed | difference | z |
+|---|---|---|---|---|
+| 2026-01 | 0.117 | 0.131 | +0.014 | 2.0 |
+| 2026-02 | 0.153 | 0.159 | +0.006 | 2.4 |
+| 2026-03 | 0.102 | 0.114 | +0.012 | 2.9 |
+| 2026-04 | 0.089 | 0.094 | +0.005 | 2.2 |
+| 2026-05 | 0.078 | 0.088 | +0.010 | 2.1 |
+| 2026-06 | 0.141 | 0.144 | +0.004 | 1.1 |
+| 2026-07 | 0.076 | 0.083 | +0.008 | 1.2 |
+| 2026-08 | 0.116 | 0.123 | +0.007 | 0.8 |
+| 2026-09 | 0.102 | 0.112 | +0.009 | 2.0 |
+| 2026-10 | 0.101 | 0.103 | +0.002 | 0.7 |
+| pooled | 0.113 | 0.122 | +0.009 | 5.5 |
+
+Positive in all 10 folds, above 2 SE in 6. Top 10 lr_signed coefficients (standardized inputs,
+mean over folds, all with the same sign in every fold): secs_since_last -0.166, is_eth +0.160,
+d_atm_missing -0.147, perp_ret_1m_signed +0.146, T -0.145, perp_ret_1m +0.090, k -0.084,
+d_atm_iv_1h +0.083, perp_ret_5m -0.061, flow_imb_5m +0.034. The signed 1-minute return enters
+with the expected sign: takers who trade with the last minute's move are more often toxic.
+
+### 4. LightGBM (`src/models/toxic_gbm.py`)
+
+LightGBM 4.7.0 (added to requirements.txt), on the lr_signed features (16 columns; NaNs left to
+the trees). Per fold:
+- **Inner validation split** (`toxic_folds.inner_split`): the last 20% of the fold's training
+  period [t0, cutoff) is validation; inner train is the training rows with t < validation start
+  - 5 min. Validation ends before the cutoff, so tuning never sees the test month.
+- **Grid** (small, as asked): learning rate {0.05, 0.1} x max depth {4, 6} x min child samples
+  {200, 2000}, num_leaves = min(2^depth - 1, 63), up to 1000 trees, early stopping after 100
+  rounds on validation average precision. The best config is refitted on the whole training
+  set with its best number of trees. Chosen: depth 6 in 8 of 10 folds, learning rate 0.05 in 7,
+  106 to 550 trees.
+
+| fold | base rate | PR-AUC lr_signed | PR-AUC gbm (SE) | gbm - lr_signed (z) | gbm top 10%: P / R / lift | gbm top 20%: P / R / lift | lr_signed lift top 10% / 20% |
+|---|---|---|---|---|---|---|---|
+| 2026-01 | 7.7% | 0.131 | 0.242 (0.011) | +0.111 (10.3) | 27.0% / 35.0% / 3.50 | 22.2% / 57.5% / 2.88 | 2.20 / 1.74 |
+| 2026-02 | 11.7% | 0.159 | 0.258 (0.005) | +0.099 (20.8) | 30.0% / 25.6% / 2.56 | 26.5% / 45.2% / 2.26 | 1.64 / 1.43 |
+| 2026-03 | 7.9% | 0.114 | 0.222 (0.008) | +0.108 (13.2) | 25.5% / 32.4% / 3.24 | 21.1% / 53.9% / 2.69 | 1.71 / 1.46 |
+| 2026-04 | 5.8% | 0.094 | 0.187 (0.007) | +0.092 (17.0) | 21.0% / 36.1% / 3.60 | 17.2% / 59.0% / 2.95 | 1.95 / 1.64 |
+| 2026-05 | 5.2% | 0.088 | 0.192 (0.012) | +0.104 (11.6) | 20.2% / 38.8% / 3.88 | 16.0% / 61.4% / 3.07 | 2.07 / 1.68 |
+| 2026-06 | 9.1% | 0.144 | 0.233 (0.008) | +0.089 (13.9) | 26.6% / 29.3% / 2.93 | 23.3% / 51.4% / 2.57 | 1.92 / 1.68 |
+| 2026-07 | 4.8% | 0.083 | 0.185 (0.015) | +0.102 (10.7) | 19.9% / 41.5% / 4.15 | 15.3% / 63.7% / 3.19 | 2.07 / 1.64 |
+| 2026-08 | 6.5% | 0.123 | 0.232 (0.013) | +0.109 (9.3) | 24.5% / 37.7% / 3.76 | 19.6% / 60.3% / 3.02 | 2.29 / 1.81 |
+| 2026-09 | 7.0% | 0.112 | 0.212 (0.010) | +0.100 (12.9) | 24.2% / 34.5% / 3.45 | 19.5% / 55.7% / 2.78 | 2.00 / 1.63 |
+| 2026-10 | 6.5% | 0.103 | 0.232 (0.013) | +0.129 (11.4) | 24.2% / 37.3% / 3.73 | 19.1% / 58.9% / 2.95 | 1.98 / 1.64 |
+| pooled | 7.7% | 0.122 | 0.227 (0.003) | +0.105 (40.7) | 25.8% / 33.5% / 3.35 | 21.3% / 55.4% / 2.77 | 1.95 / 1.62 |
+
+(Lift SEs 0.05 to 0.15 per fold; all in `results/phase3_gbm_metrics.csv`.)
+
+**Calibration** (`results/phase3_gbm_calibration.csv`, reliability bins in
+`phase3_gbm_reliability.csv`). Brier score per fold, lr_signed -> gbm: 0.070 -> 0.064,
+0.103 -> 0.096, 0.072 -> 0.066, 0.055 -> 0.051, 0.050 -> 0.046, 0.081 -> 0.075,
+0.046 -> 0.042, 0.060 -> 0.055, 0.064 -> 0.060, 0.060 -> 0.055; pooled 0.0701 -> 0.0646.
+ECE (10 equal-count bins) lr_signed 0.007 to 0.036, gbm 0.004 to 0.027. The largest errors are
+level shifts from base-rate drift: in 2026-02 both models predict about 8 to 9% against an
+observed 11.7%; in 2026-04, 05 and 07 they over-predict. Neither model is recalibrated per
+month.
+
+**Importance** (mean over folds; `results/phase3_gbm_importance.csv`):
+
+| feature | gain share | permutation AP drop (min to max over folds) |
+|---|---|---|
+| k | 0.369 | 0.090 (0.079 to 0.099) |
+| perp_ret_1m_signed | 0.217 | 0.026 (0.022 to 0.034) |
+| perp_ret_5m_signed | 0.188 | 0.031 (0.018 to 0.048) |
+| T | 0.072 | 0.021 (0.011 to 0.034) |
+| d_atm_iv_1h | 0.031 | 0.003 |
+| perp_ret_5m | 0.027 | 0.001 |
+| perp_ret_1m | 0.018 | 0.001 |
+| flow_imb_1m | 0.017 | 0.003 |
+| is_eth | 0.017 | 0.008 |
+| flow_imb_5m | 0.014 | 0.002 |
+
+By permutation, the top 10 are k, perp_ret_5m_signed, perp_ret_1m_signed, T, is_eth,
+d_atm_iv_1h, flow_imb_1m, flow_imb_5m, secs_since_last, perp_ret_5m. flow_imb_5m_signed, side,
+size_ratio and d_atm_missing contribute almost nothing.
+
+**Is the gain the label's tick geometry?** (`scripts/gbm_diagnostics.py`) The label is
+markout > tick, and tick / vega in vol points depends strongly on k, T and price. A tree can learn
+where one tick is small relative to typical markouts, which says nothing about the trader. Two
+checks:
+- Adding log(tick / vega x 100) and 1[price < 0.005] to lr_signed (both known to the maker at the
+  fill) closes 21 to 40% of the GBM - LR gap. GBM still beats this LR by 0.060 to 0.086 PR-AUC
+  (z 6.7 to 13.9) in every fold.
+- Within quintiles of the threshold in vp, GBM's PR-AUC is 1.6 to 2.5 times lr_signed's.
+So part of the gain is threshold geometry, and most is non-linear structure in k, T and the
+signed perpetual returns (e.g. momentum effects that differ by moneyness).
+
+### 5. Economic check (`scripts/toxic_economics.py`, reporting only)
+
+Maker P&L of a test order (coin, a contracts): a (e - fee - m). e is the fill-weighted
+s (price - mark) (the maker's edge against mark), fee = min(0.0003, 0.125 price) per contract,
+m is the 60 s markout. This is a 60 s mark-to-market against mid holding the trade's vol gap to
+mark fixed. A maker skips the top q of orders by score; change = minus the P&L of the skipped
+orders. **Assumptions:** the maker would have filled every order and skipping one changes
+nothing else (no queue position, no effect on other fills, no inventory, hedging or capital
+cost); mark is the mid proxy (section 2: e understates the edge against mid); P&L is not
+realized.
+
+Totals over all 2.37 M test orders (10 folds): BTC edge +265, fee -727, markout -72, P&L -534
+BTC; ETH +2,877, -4,831, -826, P&L -2,780 ETH (-45.3 M USD at F0). Per contract (1e-4 coin):
+BTC edge 0.88, fee 2.41, markout 0.24; ETH 1.52, 2.56, 0.44. **Quoting every trade loses money,
+and the loss is mostly the fee exceeding the edge measured against mark, not markouts.** These
+totals are dominated by size (the top 1% of orders by |P&L| carry 33% (BTC) and 37% (ETH) of it)
+and by the mark bias, so the absolute level is not a realistic maker P&L.
+
+Because the average order loses, skipping any 10% of orders at random already "gains" 10% of
+the loss. What a model adds is the change beyond random:
+
+| model | q | USD change | beyond random | markout avoided (USD) | random skip markout avoided |
+|---|---|---|---|---|---|
+| lr_signed | 10% | +7.36 M | +2.82 M | 1.41 M | 0.70 M |
+| lr_signed | 20% | +15.03 M | +5.96 M | 2.29 M | 1.40 M |
+| gbm | 10% | +4.81 M | +0.27 M | 2.31 M | 0.70 M |
+| gbm | 20% | +10.42 M | +1.35 M | 3.69 M | 1.40 M |
+
+Per 1,000 orders the pooled change is BTC +0.028 (gbm, 10%), +0.065 (gbm, 20%), +0.040 and
++0.092 (lr_signed) coin; ETH +0.88, +1.48, +1.66, +2.42 coin. Per fold
+(`results/phase3_economics_by_fold.csv`) lr_signed beats random in 10/10 folds at both q; gbm in
+4/10 at 10% and 9/10 at 20%.
+
+**Reading.** Decomposition of the 10% skip beyond random (pooled, M USD; positive helps the
+maker):
+
+| model | markout avoided | edge kept (not given up) | fee saved | total beyond random |
+|---|---|---|---|---|
+| lr_signed | +0.71 | +1.11 | +1.00 | +2.82 |
+| gbm | +1.61 | -1.26 | -0.08 | +0.27 |
+
+GBM finds markout best, as its PR-AUC says. Its top 10% are near-ATM (median |k| 0.02),
+short-dated (3.7 days) and higher-priced (median 0.0145 coin) orders. On those the maker also
+earned a wide edge, so skipping them gives up almost as much edge as it saves in markout. Toxic
+flow there already pays for itself, at least against mark. lr_signed's gain is mostly not
+toxicity: its top 10% are 61% ETH (vs 28% of all orders) and 24% fee-capped cheap options, where
+edge is thin and the fee large, so skipping them saves fee and loses little edge. Both
+components depend on the mark bias (section 2) and the fee tier. With equal-weight 0/1 labels
+the classifier ranks orders by toxicity, not by P&L; an economically targeted model would
+predict a (e - fee - m) directly or weight rows by size. This check is not a simulation: Phase 4
+will model quotes, fills and hedging.
+
+### 6. Tests (fifth round)
+
+- `tests/test_toxic_baselines.py`: taker direction for the four call or put, buy or sell cases;
+  signed features on a hand-built example (perp up 1%: call buyer and put seller +0.01, put
+  buyer and call seller -0.01); feature list and frame.
+- `tests/test_toxic_folds.py`: inner split has no overlap with validation or the test month,
+  ends before the cutoff, respects the 5 min gap and takes the last 20% of the period.
+- `tests/test_toxic_gbm.py`: Brier and ECE for calibrated and 2x overconfident scores;
+  num_leaves cap.
+
+### 7. Weak points of this round
+
+- The label is a one-tick rule, and the edge against mark is below the fee. Both make the
+  label and the P&L sensitive to the mark bias (section 2) and to the fee tier.
+- Part of GBM's gain is label geometry (21 to 40% of the gap closes with the threshold as an
+  LR input).
+- Ranking metrics and P&L disagree (GBM wins on PR-AUC and markout avoided, LR on P&L change
+  beyond random), because toxic orders near the money also pay the widest edge and the label
+  ignores edge, fee and size.
+- Calibration drifts with the monthly base rate.
+- Tuning is a small grid on one inner split per fold.

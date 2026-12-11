@@ -106,6 +106,21 @@ are not affected: the daily backfill restores them from the history API.
 - Alerts (Windows notification) if any newly logged hour misses more than 10% of its slots for
   either currency, i.e. 2 or more of 12.
 
+**Status 2026-12-11 01:15 UTC (fifth round).** `powercfg /lastwake`: no wake source; there
+has been no night on AC since WakeToRun was set, so wake-to-run has not fired yet. The
+standby at 00:29 UTC was a lid close ("Reason: Lid", then "Austerity Battery Drain Budget
+Exceeded", i.e. on battery, where wake timers are disabled). **The 00:35 slot.** The laptop
+left standby at 00:33:43 (lid opened). Triggers fire at :x0:30 and :x5:30 (StartBoundary has a
+30 s offset), so the 00:35:30 trigger fell while the laptop was awake, yet no process started:
+the collector writes "pass start" before anything else and there is no such line, and no row
+in collector_runs. The same happened after the 00:06 resume: the 00:05 catch-up never ran and
+the 00:10 pass started 2 min late (00:12:43). So after each resume one trigger was lost or
+delayed. Likely cause: Task Scheduler's handling right after resume (the StartWhenAvailable
+catch-up, with MultipleInstances = IgnoreNew, can swallow the next trigger), but it is not
+proven: the Task Scheduler history log (Microsoft-Windows-TaskScheduler/Operational) is
+disabled. Enabling it (admin: `wevtutil sl Microsoft-Windows-TaskScheduler/Operational /e:true`)
+would show whether the trigger was launched, queued or ignored.
+
 **Status 2026-12-11 01:00 UTC.** From the fix (22:50 UTC) to 01:00 UTC: 26 slots per currency.
 Slots while the laptop was awake: 24, missed 1 (00:35: Task Scheduler never started it, two
 minutes after a standby exit; no log line). Slots during Modern Standby: 2 (00:05, 00:30), both

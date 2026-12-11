@@ -223,3 +223,20 @@ def test_sweep_groups_merge_across_instruments():
     o, s = to.group_ids(df, "order"), to.group_ids(df, "sweep")
     assert len(set(o)) == 5
     assert s[0] == s[1] and len(set(s)) == 4                                # A and B buys at t=5 merge
+
+
+# ---- inner validation split (fifth round) ----
+
+def test_inner_split_no_overlap_and_gap():
+    t = np.arange(ms("2026-01-01"), ms("2026-03-01"), 60_000, dtype=np.int64)   # one order a minute
+    folds = {f.name: f for f in tf.walk_forward_folds(tf.fold_plan(t))}
+    f = folds["2026-02"]
+    train, test = f.train_mask(t), f.test_mask(t)
+    inner, val = tf.inner_split(t, train, f.cutoff)
+    assert not (inner & val).any() and not (val & test).any() and not (inner & test).any()
+    assert (inner | val).sum() < train.sum()                                   # the gap drops rows
+    assert t[val].max() < f.cutoff < t[test].min()
+    assert t[val].min() - t[inner].max() > tf.SPLIT_GAP_MS                     # gap respected
+    span = f.cutoff - t[train].min()
+    assert t[val].min() == pytest.approx(f.cutoff - 0.2 * span, abs=60_000)    # last 20% of period
+    assert val.sum() == pytest.approx(0.2 * train.sum(), rel=0.01)
