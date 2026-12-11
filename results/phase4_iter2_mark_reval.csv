@@ -1,0 +1,3 @@
+strategy,total_ours,total_mark,residual_ours,residual_mark,end_inventory_ours_minus_mark,daily_sd_ours,daily_sd_mark,daily_corr,vega_share_marked_median,mark_age_h_median,markiv_minus_ours_vp_median
+smile,-6.29736e+06,-6.33577e+06,-3.18862e+06,-3.22703e+06,38410.4,89696.8,61008.5,0.487256,1,7.9901,0.06753
+mlp,-4.80585e+06,-4.8173e+06,-3.38873e+06,-3.40018e+06,11453,63744.5,43054.4,0.574934,1,8.03143,0.0494299

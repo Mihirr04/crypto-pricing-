@@ -78,12 +78,20 @@ class Settings:
     funding: bool = True
     season_ms: int = MINUTE_MS                           # fills younger than this: adverse line, not Greeks
     remark_ms: int = 5 * MINUTE_MS                       # IV and basis re-mark interval (and at fills, 00:00)
+    # ---- iteration 2 ----
+    unwind: bool = True                                  # breached limit: quote only the reducing side, improved
+    unwind_unit: float = 0.1                             # one tick of improvement per 10% of the limit beyond it
+    unwind_max_ticks: int = 10                           # cap on the improvement
+    min_T_add_days: float = 3.0                          # no fill that adds |position| with T below this
+    snapshots: bool = False                              # store positions at each 00:00 mark (diagnostics)
 
 
 # The first base run (commit b10bfc0) differs from iteration 1 in these switches. It also lacked the
 # delta check at every event and the minute IV re-mark, which are always on now.
 BASE0 = Settings(skew=False, size_ramp=False, band_mode="fixed", funding=False,
-                 gamma_limit={"BTC": INF, "ETH": INF})
+                 gamma_limit={"BTC": INF, "ETH": INF}, unwind=False, min_T_add_days=0.0)
+# Iteration 1 (commit 934ba79): iteration 2 without unwinding and the short-expiry rule.
+ITER1 = Settings(unwind=False, min_T_add_days=0.0)
 
 LINE_COLS = ["t", "currency", "kind", "spread", "adverse", "hedging", "fees", "funding",
              "model_gap", "delta", "gamma", "theta", "vega", "settlement"]
@@ -136,6 +144,24 @@ def risk_allowed(cur: float, change: float, limit: float) -> bool:
     reduces |exposure| is always allowed, so only the risk-adding side is blocked."""
     new = cur + change
     return abs(new) <= limit or abs(new) < abs(cur)
+
+
+def unwind_ticks(usages, changes, unit: float, max_ticks: int) -> int:
+    """Unwinding rule for one side of a quote. usages = exposure / limit for (delta, gamma, vega)
+    before the fill, changes = the fill's exposure changes. -1: the side adds to a breached
+    exposure (|usage| > 1 and usage x change > 0), do not quote it. Otherwise the number of ticks
+    to improve the quote: ceil((|usage| - 1) / unit) for the worst breached exposure this side
+    reduces, capped at max_ticks; 0 if it reduces no breached exposure."""
+    worst = 0.0
+    for u, ch in zip(usages, changes):
+        if abs(u) > 1.0:
+            if u * ch > 0:
+                return -1
+            if u * ch < 0:
+                worst = max(worst, abs(u) - 1.0)
+    if worst <= 0:
+        return 0
+    return int(min(max_ticks, max(1, np.ceil(worst / unit - 1e-9))))
 
 
 def size_scale(usage: float, change: float, ramp_start: float) -> float:
@@ -342,7 +368,10 @@ class Replay:
         self.young = {c: deque() for c in self.acc}
         self.lines = []          # per fill / hedge / settlement / daily attribution
         self.daily = []
-        self.blocked = {"delta": 0, "gamma": 0, "vega": 0, "ramp": 0}
+        self.blocked = {"delta": 0, "gamma": 0, "vega": 0, "ramp": 0, "unwind_side": 0, "short_T": 0}
+        self.n_improved = 0
+        self.snaps = []
+        self.fill_rec = []      # (event row, signed contracts, fill price coin)
         self.n_hedges = 0
         self.n_event_hedges = 0
         self.hedge_usd = 0.0
@@ -531,6 +560,11 @@ class Replay:
                         f"{ccy}_gross": float(np.abs(a.n).sum()), f"{ccy}_open": len(a.open),
                         f"{ccy}_perp_usd": a.N, f"{ccy}_cash_coin": a.cash, f"{ccy}_p": p})
             W += E * p
+            if self.s.snapshots:
+                o = a.open
+                self.snaps.append({"t": now, "currency": ccy, "p": p, "cash": a.cash, "inv": a.inv, "N": a.N,
+                                   "K": a.K[o].copy(), "is_call": a.call[o].copy(), "expiry_ms": a.exp[o].copy(),
+                                   "n": a.n[o].copy(), "ratio": a.ratio[o].copy(), "iv": a.iv[o].copy()})
             self.line(now, ccy, "attrib", **st.acc)
             st.acc = dict.fromkeys(ATTRIB, 0.0)
         row["W"] = W
@@ -589,7 +623,12 @@ class Replay:
         cand_buy = (side > 0) & (tick_round(fv + hs - clip, up=True) <= price + EPS)
         bmax = tick_round(fv - hs + clip, up=False)
         cand_sell = (side < 0) & (bmax >= price - EPS) & (bmax >= tf.TICK_SMALL - EPS)
+        if s.unwind:                                            # an improved quote can fill further away
+            imp = s.unwind_max_ticks * tf.TICK_LARGE
+            cand_buy = (side > 0) & (tick_round(fv + hs - clip, up=True) - imp <= price + EPS)
+            cand_sell = (side < 0) & (bmax + imp >= price - EPS)
         cand = (cand_buy | cand_sell) & (size > 0)
+        min_T = s.min_T_add_days / 365.0
         # per-contract exposures and the ex-post pieces of the adverse-selection line
         iv60 = np.where(np.isfinite(ev["iv_60"]), ev["iv_60"], iv_m)
         F60 = np.where(np.isfinite(ev["F_60m"]), ev["F_60m"], ev["F_60s"])
@@ -639,14 +678,27 @@ class Replay:
                 shift = reservation_shift(st.gam, p, st.s2, st.vv2, tau, d0[j] - fvj, x_g, x_v, Dn, st.Gp, st.V) / p
                 shift = min(max(shift, -clip[j]), clip[j])
             r = fvj - shift
+            px = float(tick_round(r + hs[j], up=True)) if buy else float(tick_round(r - hs[j], up=False))
+            if s.unwind:
+                k = unwind_ticks((Dn / s.delta_limit[c], G1 / s.gamma_limit[c], st.V / s.vega_limit[c]),
+                                 (sgn * (d0[j] - fvj), sgn * 0.01 * p * x_g, sgn * x_v),
+                                 s.unwind_unit, s.unwind_max_ticks)
+                if k < 0:
+                    self.blocked["unwind_side"] += 1
+                    continue
+                if k:
+                    px = px + sgn * k * float(tf.tick_coin(px))   # bid higher when buying (sgn +1), ask lower when selling
+                    px = max(px, tf.TICK_SMALL)
             if buy:
-                px = float(tick_round(r + hs[j], up=True))
                 if px > price[j] + EPS:
                     continue
             else:
-                px = float(tick_round(r - hs[j], up=False))
                 if px < tf.TICK_SMALL - EPS or px < price[j] - EPS:
                     continue
+            i = self.inst_idx[c][inst[j]]
+            if T[j] < min_T and a.n[i] * sgn >= 0:              # would open or add in an expiry < 3 days out
+                self.blocked["short_T"] += 1
+                continue
             q_size = size[j]
             if s.size_ramp:
                 sc = min(size_scale(Dn / s.delta_limit[c], sgn * (d0[j] - px), s.ramp_start),
@@ -671,7 +723,8 @@ class Replay:
                 continue
             # execute
             self.advance(c, tj, p)
-            i = self.inst_idx[c][inst[j]]
+            if s.unwind and k:
+                self.n_improved += 1
             if a.n[i] != 0:                                     # re-mark the held part to this order's IV and basis
                 self.reval(c, np.array([i]), np.array([iv_m[j]]), np.array([ratio0[j]]), tj, p)
             a.cash += -q * px - fee
@@ -688,6 +741,7 @@ class Replay:
             gap = q * (U0[j] / F0[j] - fvj) * p
             self.line(tj, c, "fill", spread=spread, adverse=adverse, fees=-fee * p, model_gap=gap)
             self.fills.append(j)
+            self.fill_rec.append((j, q, px))
             self.set_band(c, p)
             self.hedge(c, tj, st.D)
         self.clock(int(t[-1]) + 1, end_ms + 1)

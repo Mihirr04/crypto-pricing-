@@ -304,3 +304,52 @@ and currency), total P&L, thousands USD, mean over seeds (range):
 - Unexplained remainder 15k to 197k (about 6% of the smile residual): second-order cross terms,
   the Taylor delta between minute recomputes, re-marks of positions younger than 60 s, and the
   price drift during hedge latency.
+
+## 6. Iteration 2: changes, diagnosis and selection rule (recorded 2026-12-11, before the runs)
+
+Last development iteration; settings are frozen after it. Development months only; the final
+test window (from 2026-12-11) is untouched. Code: `src/mm/engine.py` (`Settings` defaults are
+iteration 2; `ITER1` reproduces iteration 1), `scripts/mm_iter2.py`.
+
+**Diagnosis of the IV re-mark loss** (smile and mlp, iteration-1 settings, no overlay; reruns
+with daily position snapshots, which must reproduce the committed iteration-1 totals):
+- Revaluation: the same books (same trades) marked each 00:00 with Deribit's trade-level mark
+  IV instead of our smile. Mark IV = the mark price of each Phase 2 population trade solved with
+  that trade's forward, K, T (Black-76 on the forward, r = 0); a position takes the latest such
+  mark of the same expiry and strike at or before the mark time (calls and puts share it), our IV
+  if the strike never traded; forward = our forward ratio x perpetual. Report total and residual
+  under both. Note fixed in advance: for a fixed set of trades every closed position settles at
+  delivery, so the two totals can differ only by the valuation of positions still open on
+  2026-11-01; the marking changes the daily path and the attribution, not the realised loss.
+- Vol markouts per fill, vol points, signed so negative = bad for us:
+  sign(q) x (IV_later - fill IV), fill IV = our fill price solved at the order's forward;
+  IV_later = Deribit mark IV of the latest same-strike trade in (t, t + h] for h = 5 min, 1 h,
+  1 day (missing if none), and, for comparison, our marking smile at t + h. Also the edge at the
+  fill against the order's own Deribit mark. By strategy and |delta| bucket (<0.10, 0.10-0.25,
+  0.25-0.40, >=0.40), day-clustered standard errors.
+- Reading rule, fixed in advance: marking noise predicts Deribit-mark markouts near zero at
+  1 h and 1 day while our smile-based markouts are negative; longer-horizon vol adverse
+  selection predicts Deribit-mark markouts that are negative and grow with the horizon.
+
+**Risk unwinding** (reason: in iteration 1 gamma grew to 10 times its limit with no new fills and
+nothing reduced it).
+- Breach: |exposure| > limit for delta, gamma (per 1% move) or vega. If a quote side would add to
+  any breached exposure it is not quoted. A side that reduces a breached exposure is improved by
+  k ticks toward the taker (bid up, ask down), k = ceil((|usage| - 1) / 0.1) for the worst
+  breached exposure it reduces, at least 1, at most 10: one tick per 10% of the limit beyond it.
+  The tick is the option tick at the quote price. The skew and the size ramp still apply.
+- No fill that opens or adds to a position in an expiry with T < 3 days (reducing is allowed).
+- The gamma limit stays (5 BTC / 50 ETH per 1%).
+
+**Sensitivity grid**: mlp strategy, overlay none and skip, half-spread 0.5 / 1 / 2 / 4 vol points
+x fee tier Standard (option maker 0.0003 coin capped at 12.5% of the price, perpetual taker
+3.5 bps) and VIP1 (0.00025 coin capped at 10.42%, perpetual taker 3 bps; official schedule,
+section 2 of the design). 16 runs, every other setting at the iteration-2 defaults. Reported per
+cell: total, quoting (spread + adverse + fees), hedging, residual, funding, fills.
+
+**Selection rule, fixed now**: among the 16 cells, keep those whose total P&L over 2025-12 to
+2026-09 is not below the median of the 16; pick the one with the highest total P&L in 2026-10.
+Then all settings are frozen in `config/phase4_frozen.json` and not changed again before the
+final test. Caveats stated in advance: the fee tier is a property of the account's volume, not
+a parameter we choose, so a VIP1 selection would mean the frozen config assumes VIP1 volume; one
+month (October) is a noisy basis for the final pick.

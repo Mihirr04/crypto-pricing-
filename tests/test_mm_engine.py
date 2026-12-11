@@ -307,3 +307,45 @@ def test_fused_greeks_match_pricing_module():
     assert np.allclose(g["gamma"], b76.gamma(F, K, T, iv), rtol=1e-10)
     assert np.allclose(g["vega_vp"], b76.vega(F, K, T, iv, per_vol_point=True), rtol=1e-10)
     assert np.allclose(g["theta"], b76.theta(F, K, T, iv, c), rtol=1e-10)
+
+
+# ---------- iteration 2: unwinding and short expiries ----------
+
+def test_unwind_ticks_rule():
+    assert en.unwind_ticks((0.3, 0.2, 0.9), (1, 1, 1), 0.1, 10) == 0          # nothing breached
+    assert en.unwind_ticks((0.3, 0.2, 1.25), (1, 1, -1), 0.1, 10) == 3        # 25% beyond: 3 ticks
+    assert en.unwind_ticks((0.3, 0.2, -1.04), (1, 1, 1), 0.1, 10) == 1        # any breach: at least 1
+    assert en.unwind_ticks((0.3, 0.2, 2.5), (1, 1, -1), 0.1, 10) == 10        # capped
+    assert en.unwind_ticks((0.3, 1.5, 1.25), (1, -1, 1), 0.1, 10) == -1       # adds to a breached vega
+    assert en.unwind_ticks((0.3, 1.5, 0.5), (1, 0, 1), 0.1, 10) == 0          # no effect on the breach
+
+
+def test_unwind_improves_the_reducing_quote_and_drops_the_adding_side():
+    """Short 20 ATM calls with vega at 125% of the limit: a taker sell 2 ticks above our normal bid
+    fills at our bid improved by 3 ticks; a taker buy (we would sell more vega) is not quoted."""
+    rows = [dict(t=T0 + 3_600_000, side=-1, price=0.0, amount=1.0, K=100_000.0),
+            dict(t=T0 + 3_600_000 + 1000, side=1, price=1.0, amount=1.0, K=100_000.0)]
+    ev = events(rows)
+    fv = en.coin_value(ev["F0"], ev["K"], ev["T"], ev["smile_iv"], ev["is_call"])
+    vega_coin = b76.vega(100_000.0, 100_000.0, ev["T"].iloc[0], 0.6) / 100_000.0
+    bid0, _ = en.quotes(fv[:1], [vega_coin], 1.0)
+    ev.loc[0, "price"] = bid0[0] + 2 * 0.0005
+    V = 20 * b76.vega(100_000.0, 100_000.0, ev["T"].iloc[0], 0.6, per_vol_point=True)
+    s = replace(en.BASE0, unwind=True, band={"BTC": 1e9, "ETH": 1e9}, delta_limit={"BTC": 1e9, "ETH": 1e9},
+                vega_limit={"BTC": V / 1.25, "ETH": 1e9})
+    r = replay(ev, s)
+    preload(r, -20.0)
+    r.run(T0 + 3_600_000 + 2000)
+    assert [j for j, *_ in r.fill_rec] == [0] and r.blocked["unwind_side"] == 1
+    assert r.fill_rec[0][2] == pytest.approx(bid0[0] + 3 * 0.0005)
+
+
+def test_no_adding_in_expiries_under_three_days():
+    near = T0 + 2 * DAY
+    rows = [dict(t=T0 + 3_600_000, side=1, price=1.0, amount=1.0, K=100_000.0, expiry_ms=near),
+            dict(t=T0 + 3_600_000 + 1000, side=-1, price=0.0001, amount=1.0, K=100_000.0, expiry_ms=near)]
+    s = replace(en.BASE0, min_T_add_days=3.0, band={"BTC": 1e9, "ETH": 1e9})
+    r = replay(events(rows), s)
+    a = preload(r, -1.0)                                  # already short 1: buying back is allowed
+    r.run(T0 + 3_600_000 + 2000)
+    assert r.blocked["short_T"] == 1 and a.n[0] == pytest.approx(0.0)
