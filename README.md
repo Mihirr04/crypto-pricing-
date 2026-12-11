@@ -230,21 +230,59 @@ via Black-76 at the predicted vol.
 - Coverage: models are compared on 75% of BTC and 51% of ETH test trades (where a trailing
   smile and ATM baseline exist); quiet periods and wings are under-represented.
 
-## Phases 3 and 4 (planned)
-Not started. Decisions already recorded in `docs/data_notes.md`: Phase 3 markout horizons 10 s,
-60 s and 5 min (1 s dropped for perpetual staleness), with halts excluded; Phase 4 replays only
-contiguous stretches of covered quote slots.
+## Phase 3: toxic-flow classifier
+Details, every decision and its reason: `docs/phase3_dataset.md`.
+
+**Data and label.** 3.05 M OTM BTC and ETH option orders (fills grouped by instrument, time and
+side), Jan to Oct 2026 for walk-forward folds (expanding, monthly, 5 min gap), November 2026 as
+the holdout (evaluated once), data after 2026-12-10 untouched. Label: the taker's 60 s markout
+s (V_60 - V_0) at the trade's IV exceeds the maker's break-even, max(H - fee, tick), with H the
+per-fold effective half-spread against mark and Standard-tier fees (official schedule: 3 bps,
+12.5% premium cap). The median maker edge after fees is negative (fee 2 to 6 times H), so the
+threshold is the tick for 99.8 to 100% of orders: **in practice the label is "markout > one
+tick"**. Base rate 7.7% on the folds, 9.6% in November; unchanged at VIP1 fees.
+
+**Models** (60 s, 10 folds; pooled, then November):
+
+| model | PR-AUC folds | PR-AUC November | lift top 10%, folds / November |
+|---|---|---|---|
+| base rate | 0.077 | 0.096 | 1.0 / 1.0 |
+| logistic regression (signed features) | 0.122 | 0.145 | 1.95 / 1.91 |
+| LightGBM classifier | 0.227 | 0.255 | 3.35 / 3.05 |
+
+LightGBM beats LR in every fold (paired cluster-bootstrap z 9 to 21) and in November (z 13). The
+strongest inputs are moneyness, tenor and the perpetual's 1 and 5 minute returns signed by the
+taker's direction (takers trading with the move are more toxic). Holding the label's tick
+threshold roughly fixed (quintiles of tick / vega), most of the GBM gain remains.
+
+**Toxicity is not P&L.** Skipping the top-scored 10% of orders, measured beyond a random skip of
+the same size (USD, 60 s mark-to-market, mark as mid): GBM avoids the most markout but gives up
+edge, because toxic orders near the money also pay the widest spread; LR gains more on the folds
+(+2.8 M vs +0.3 M) by skipping fee-heavy, thin-edge orders; on November they are equal (+0.28 M,
++0.27 M). A LightGBM regression of the maker's P&L adds the most (+31 M folds, +4.0 M November),
+mostly by skipping large orders whose fee exceeds their edge against mark.
+
+**Limitations.** The mark sits toward the side the taker hits (761 trades, tentative), so edge
+against mark understates the edge against mid; it inflates the fee-driven losses (the total
+maker P&L is negative at both fee tiers) but not the label. November was protected (no fits,
+tables or tuning) but earlier choices were made with it in the data, so it is not a perfectly
+clean holdout; data after 2026-12-10 is the clean test set. Labels ignore size, calibration
+drifts with the monthly base rate, and the tuning grid binds for the P&L regression.
+
+## Phase 4 (planned)
+Not started. Decisions already recorded in `docs/data_notes.md`: Phase 4 replays only contiguous
+stretches of covered quote slots.
 
 ## Repository layout
     src/collect/   collector, backfill, health check, coverage and status
     src/db/        schema and connection helpers
     src/clean/     backfill audit, quote cleaning filters
     src/pricing/   Black-76, implied vol, vol surface diagnostics
-    src/features/  Phase 2 forward, trade-IV dataset, trailing features
-    src/models/    Phase 2 evaluation harness, ridge/linear/MLP models, walk-forward run, guard
+    src/features/  Phase 2 forward, trade-IV dataset, trailing features; Phase 3 dataset, orders, folds
+    src/models/    Phase 2 harness and models; Phase 3 evaluation, baselines, LightGBM, P&L model, holdout
     scripts/       validation and plotting scripts that write results/
-    tests/         pytest (pricing, Greeks, solver, cleaning, surface, collector helpers, Phase 2)
-    docs/          data collection, audit, data notes, vol surface, Phase 2
+    tests/         pytest (pricing, Greeks, solver, cleaning, surface, collector helpers, Phases 2 and 3)
+    docs/          data collection, audit, data notes, vol surface, Phases 2 and 3
     results/       tables and plots referenced above
 
 ## Reproduce
@@ -272,3 +310,15 @@ Phase 2 results (the dataset build reads the backfilled trades and bars):
     .venv\Scripts\python.exe -u -m src.models.step3     # walk-forward fits (resumable), guard, evaluation
 
 Results depend on the quotes in your own database, since quotes cannot be backfilled.
+
+Phase 3 results (in order; the holdout script runs once):
+
+    .venv\Scripts\python.exe -m src.features.toxic_dataset
+    .venv\Scripts\python.exe -m src.features.toxic_orders
+    .venv\Scripts\python.exe -m src.features.toxic_folds
+    .venv\Scripts\python.exe -m src.models.toxic_baselines
+    .venv\Scripts\python.exe -m src.models.toxic_gbm
+    .venv\Scripts\python.exe -m src.models.toxic_pnl
+    .venv\Scripts\python.exe -m scripts.toxic_economics
+    .venv\Scripts\python.exe -m scripts.fee_tier_sensitivity
+    .venv\Scripts\python.exe -m src.models.toxic_holdout

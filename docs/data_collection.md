@@ -106,6 +106,19 @@ are not affected: the daily backfill restores them from the history API.
 - Alerts (Windows notification) if any newly logged hour misses more than 10% of its slots for
   either currency, i.e. 2 or more of 12.
 
+**Status 2026-12-11 05:00 UTC (final Phase 3 round).** Decision: the laptop stays the collector;
+no cloud move. The Task Scheduler history log still reads disabled
+(`Get-WinEvent -ListLog Microsoft-Windows-TaskScheduler/Operational`: IsEnabled False, no
+records), so the change did not take effect. Enable it from an admin shell with
+`wevtutil sl Microsoft-Windows-TaskScheduler/Operational /e:true` (or Task Scheduler, Action, Enable
+All Tasks History) and confirm IsEnabled is True. Since 01:00 UTC: the laptop went into standby
+at 01:54 (lid closed, on battery), hibernated at 04:14 ("Standby Battery Budget Exceeded"),
+and resumed at 04:19; 29 slots (01:55 to 04:15) were missed while it slept. The first trigger
+after the resume (04:20:30) was again not run; the next pass started at 04:25:46. That is the
+third post-resume miss (00:05, 00:35, 04:20). Wake-to-run has still not fired: every night so
+far has been on battery, where wake timers are disabled. The next post-resume miss will be
+diagnosed from the history log once it records.
+
 **Status 2026-12-11 01:15 UTC (fifth round).** `powercfg /lastwake`: no wake source; there
 has been no night on AC since WakeToRun was set, so wake-to-run has not fired yet. The
 standby at 00:29 UTC was a lid close ("Reason: Lid", then "Austerity Battery Drain Budget

@@ -1023,3 +1023,138 @@ a second time (marker file `results/phase3_holdout_RUN.txt`).
   skip (markout, edge and fee parts).
 - **No change of any kind is made after the November results are seen.** Whatever they are,
   they are reported as they come out.
+
+### VIP1 fee sensitivity (`scripts/fee_tier_sensitivity.py`, reporting only)
+
+VIP1: maker fee min(0.00025, 0.1042 x price) per contract vs Standard min(0.0003, 0.125 x price).
+- **60 s toxic base rate: unchanged**, 7.68% pooled and identical in every fold to four
+  decimals. The tick floor binds for 99.8 to 100% of orders at either tier, because H - fee stays
+  below the tick when the fee falls by 17%.
+- **Skip economics** (same Standard-trained scores, fees at VIP1). The total maker P&L over the
+  10 test months goes from -45.3 M to -34.7 M USD (fees -64.2 M -> -53.5 M USD; BTC -534 -> -413
+  coin, ETH -2,780 -> -1,975 coin). It is still negative: even at VIP1 the fee exceeds the edge
+  measured against mark. Beyond-random value of the skips: lr_signed +2.82 M -> +2.66 M (10%),
+  +5.96 M -> +5.53 M (20%); gbm +0.27 M -> +0.28 M, +1.35 M -> +1.37 M; gbm_pnl +31.3 M -> +25.9 M,
+  +32.8 M -> +27.1 M. Only the fee part changes; the ranking of the three models does not.
+
+### P&L regression (`src/models/toxic_pnl.py`)
+
+LightGBM with Huber loss on y = a (e - fee - m), coin per order, Standard fees, mark as the mid
+proxy. **The mark-as-mid choice understates the maker's edge**: on traded instruments the mark
+sits toward the side the taker hits (fifth round, section 2; 761 December trades, so tentative).
+Huber delta = 90th percentile of |y| on the inner training rows (0.0033 to 0.0035 coin). Same
+folds, inner split and grid as the classifier. Features: the classifier's 16 plus ln(amount) and
+the fill price (known at the fill; P&L scales with them). Ranking for the skip: predicted P&L x
+F0 (USD), lowest first.
+
+- Correlation of prediction and realized P&L on the test months: 0.35 to 0.50.
+- **Tuning budget binds**: every fold chose the largest config (learning rate 0.1, depth 6, min
+  child samples 200) and all 1,000 trees, i.e. validation loss was still falling. The budget was
+  kept as specified; a larger grid would likely do better.
+- Gain share: ln(amount) 0.48, secs_since_last 0.22, price 0.16, perp_ret_1m_signed 0.03, the
+  rest below 0.03.
+
+Skip economics, all three models, pooled over the 10 folds (USD, beyond a random skip of the same
+size; positive helps the maker):
+
+| model | q | change | beyond random | markout avoided | edge kept | fee saved | beyond random per 1,000 orders, BTC / ETH coin |
+|---|---|---|---|---|---|---|---|
+| lr_signed | 10% | +7.36 M | +2.82 M | +0.71 M | +1.11 M | +1.00 M | +0.009 / +1.23 |
+| lr_signed | 20% | +15.03 M | +5.96 M | +0.89 M | +2.49 M | +2.58 M | +0.030 / +1.57 |
+| gbm | 10% | +4.81 M | +0.27 M | +1.61 M | -1.26 M | -0.08 M | -0.003 / +0.46 |
+| gbm | 20% | +10.42 M | +1.35 M | +2.29 M | -0.81 M | -0.13 M | +0.003 / +0.63 |
+| gbm_pnl | 10% | +35.82 M | +31.28 M | +3.50 M | -4.34 M | +32.12 M | +0.217 / +2.75 |
+| gbm_pnl | 20% | +41.91 M | +32.84 M | +3.98 M | -5.32 M | +34.18 M | +0.224 / +3.19 |
+
+Per fold (`results/phase3_economics_by_fold.csv`), gbm_pnl beats random in 10/10 folds at both q
+(+2.3 M to +4.5 M USD at 10%). It also avoids the most markout (+0.17 M to +0.52 M per fold).
+
+**Reading.** The P&L model's value is almost all fees saved: it skips the largest orders, whose
+fee exceeds their edge against mark. That part follows from order size and the fee schedule,
+not from information about the trader. It is also exactly the part that depends on the
+mark-as-mid bias: if the true edge against mid is larger, those orders lose less than measured.
+Its markout avoided (+3.5 M at 10%, twice the classifier's +1.6 M) is the part that is about
+toxicity, and it comes with a size weighting the 0/1 classifier lacks. The ranking of the three
+models by beyond-random P&L is the same at Standard and VIP1 fees.
+
+### Holdout results (November 2026, run once on 2026-12-11 06:22 UTC; nothing changed afterwards)
+
+Training: 2,722,014 labelled orders before the cutoff (toxic rate 7.70%). Holdout: 205,010
+labelled November orders, threshold coverage 100%, **toxic rate 9.58%** (higher than any
+training month except February). Chosen hyperparameters: gbm learning rate 0.1, depth 6, min child
+samples 2000, 97 trees; gbm_pnl learning rate 0.1, depth 6, min child samples 200, 1,000 trees
+(the tree cap again, as on every fold).
+
+| model | PR-AUC (SE) | top 10%: precision / recall / lift (SE) | top 20%: precision / recall / lift (SE) | Brier | ECE | mean prediction |
+|---|---|---|---|---|---|---|
+| lr_signed | 0.145 (0.009) | 18.3% / 19.1% / 1.91 (0.09) | 15.6% / 32.5% / 1.62 (0.04) | 0.0859 | 0.019 | 7.7% |
+| gbm | 0.255 (0.008) | 29.3% / 30.5% / 3.05 (0.06) | 24.6% / 51.4% / 2.57 (0.04) | 0.0785 | 0.010 | 8.7% |
+
+gbm - lr_signed PR-AUC: +0.110 (paired SE 0.008, z 13.2). Both models under-predict November's
+level (mean prediction 7.7% and 8.7% vs 9.6% observed): the same base-rate drift seen across
+folds. The ranking holds: PR-AUC relative to the base rate is 1.5 (lr_signed) and 2.7 (gbm),
+in line with the folds (1.6 and 3.0 pooled).
+
+Skip economics on November (USD; maker P&L over all holdout orders -6.14 M; BTC -80.8 coin,
+ETH -392.1 coin; fee 110.0 / 556.0 coin vs edge against mark 40.2 / 269.5 coin):
+
+| model | q | change | beyond random | markout avoided | edge kept | fee saved | beyond random per 1,000 orders, BTC / ETH coin |
+|---|---|---|---|---|---|---|---|
+| lr_signed | 10% | +0.89 M | +0.28 M | +0.15 M | +0.22 M | -0.08 M | +0.021 / +0.80 |
+| lr_signed | 20% | +1.84 M | +0.61 M | +0.13 M | +0.39 M | +0.10 M | +0.044 / +1.57 |
+| gbm | 10% | +0.88 M | +0.27 M | +0.20 M | -0.02 M | +0.08 M | +0.023 / +0.54 |
+| gbm | 20% | +1.69 M | +0.46 M | +0.29 M | +0.03 M | +0.14 M | +0.041 / +0.68 |
+| gbm_pnl | 10% | +4.62 M | +4.00 M | +0.45 M | -0.65 M | +4.20 M | +0.395 / +1.81 |
+| gbm_pnl | 20% | +5.44 M | +4.21 M | +0.49 M | -0.93 M | +4.64 M | +0.405 / +2.67 |
+
+On November the two classifiers add about the same beyond random at 10% (+0.28 M and +0.27 M).
+The gbm classifier avoids more markout and lr_signed keeps more edge. The P&L regression again
+adds the most, mostly as fees saved on large orders, and avoids the most markout.
+
+## Phase 3 conclusion
+
+What the evidence supports, with its limits:
+
+1. **The label is "60 s markout against the maker > one tick".** With Standard-tier fees
+   (official schedule: 3 bps, 12.5% premium cap) the maker's median edge after fees is negative:
+   the fee is 2.2 to 5.6 times the median effective half-spread measured against mark. So the
+   break-even threshold max(H - fee, tick) is the tick for 99.8 to 100% of orders. At VIP1 fees
+   nothing changes (base rate 7.68% at both tiers). The per-fold half-spread tables, built to
+   avoid leakage, do not affect the label.
+2. **Toxic flow is predictable, and non-linearly.** On 10 walk-forward folds LightGBM roughly
+   doubles PR-AUC over logistic regression with the same signed features (pooled 0.227 vs 0.122,
+   base rate 0.077, paired z 41), and on the November holdout 0.255 vs 0.145 (base rate 0.096,
+   z 13). The key inputs are moneyness, tenor and the perpetual's last 1 and 5 minutes signed by
+   the taker's direction: takers who trade with the move are more often toxic. Part of the GBM
+   gain is the label's tick geometry (tick / vega varies with k, T and price): giving the LR the
+   threshold itself closes 21 to 40% of the gap, but GBM still wins in every fold, and within
+   quintiles of the threshold it keeps 1.6 to 2.5 times the LR's PR-AUC. Most of the gain
+   survives with the threshold held roughly fixed.
+3. **Toxicity ranking is not P&L ranking.** GBM finds toxic flow better (it avoids the most
+   markout of the two classifiers), but its top scores are near-ATM, short-dated orders that also
+   pay the widest edge, so skipping them gives up much of what it saves. Logistic regression earns
+   more beyond random on the folds by skipping fee-heavy, thin-edge orders (mostly ETH and cheap,
+   fee-capped options), not because it detects toxicity better. On November the two are about
+   equal (+0.28 M and +0.27 M USD beyond random at 10%). A model trained on the P&L itself
+   (Huber regression of a (e - fee - m)) adds the most (+31 M over the 10 folds, +4.0 M on
+   November at 10%), mostly by skipping large orders whose fee exceeds their edge against mark,
+   and it also avoids the most markout.
+4. **The mark-as-mid bias is real but tentative.** On 761 December trades the mark sits toward
+   the side the taker hits (median 0.41 quoted half-spreads off mid), so the edge against mark
+   understates the maker's edge against mid by about 0.1 to 0.2 vp. It does not change the label
+   (the floor binds), but it inflates the measured losses and the fee-driven part of every P&L
+   number above, especially the P&L regression's. The negative total maker P&L (-45 M USD over
+   10 months at Standard fees, -35 M at VIP1) is a property of this measurement, not a realistic
+   market-maker P&L.
+5. **November is not a perfectly clean holdout.** It was excluded from every table, threshold,
+   fit and hyperparameter choice and evaluated once with frozen code. But earlier choices were
+   made from statistics over the full sample with November in it: the step 1 dataset and its
+   pooled half-spread table, and the second-round choices (OTM only, the perpetual-traded label
+   filter, order-level grouping, the 60 s primary horizon), whose base rates and losses were
+   computed on all data before the holdout was set aside. Its role was protected, not perfect. **Data after 2026-12-10 is the clean test set** for any later claim; none of it has
+   been used.
+
+Weak points carried into Phase 4: equal-weight 0/1 labels that ignore size, edge and fee;
+calibration that drifts with the monthly base rate; a small tuning grid that binds for the P&L
+regression (always the largest config and 1,000 trees); the mark as mid proxy; and a P&L that is
+a 60 s mark-to-market with no queue, fill, inventory or hedging model.
