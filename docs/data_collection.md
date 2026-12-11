@@ -66,6 +66,18 @@ self-heals after outages of up to 14 days. A missed start runs as soon as possib
 (StartWhenAvailable); a second start while one is running is ignored; time limit 12 h. Like the
 collector, it runs only while the user is logged on.
 
+## 70-minute gap on 2026-12-11 (Windows Update restart)
+No pass ran from 13:35 to 14:40 UTC. The Windows System log shows Windows Update installing
+network drivers (Intel, Realtek) at 13:35:40 UTC, during a pass that then never logged a job,
+followed by two restarts initiated by TrustedInstaller ("Operating System: Upgrade (Planned)",
+13:37 and 13:42 UTC) for the December security update. Windows Update active hours were
+12:00 to 05:00 local, so 08:35 local was outside them. The machine was back up at 13:43, but
+the tasks were registered as "run only when user is logged on", so nothing ran until the next
+logon at about 14:40. Fix: `scripts/collector_task_s4u.ps1` (run once, elevated) switches
+`DeribitCollector` and `DailyBackfill` to S4U ("run whether user is logged on or not", no stored
+password). A restart now costs one or two slots instead of everything until the next logon.
+`CollectorHealth` stays Interactive because its toasts need the desktop session.
+
 ## Scheduling, missed slots and the health check (diagnosed 2026-12-10)
 Task `\CryptoPricing\DeribitCollector` starts a pass every 5 minutes at :30 s past the slot
 (`pythonw.exe -m src.collect.collector`), time limit 4 min, a start while a pass runs is skipped

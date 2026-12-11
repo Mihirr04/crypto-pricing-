@@ -1,7 +1,8 @@
 # Phase 4 results: base run (development months 2025-12 to 2026-10)
 
-Status 2026-12-11. Base settings only (fixed before any result, `docs/phase4_design.md`
-"Review decisions"). No sensitivity runs yet. November 2026 and the final test period are not
+Status 2026-12-11: base run (sections 1 to 3, settings fixed before any result,
+`docs/phase4_design.md` "Review decisions") and iteration 1 (sections 4 and 5, changes fixed
+before its rerun). No sensitivity runs yet. November 2026 and the final test period are not
 used. All numbers in USD unless stated.
 
 Reproduce:
@@ -127,3 +128,179 @@ at fills; between minute hedges gamma and the daily IV refresh at the mark move 
 - The residual line is large and not decomposed.
 - The overlay comparison needs a random-skip control.
 - Fills assume we are first in the queue at our price (haircut 100%).
+
+## 4. Iteration 1: changes after the review (recorded 2026-12-11, before the rerun)
+
+Development-period iteration on 2025-12 to 2026-10 only. The final test window (from
+2026-12-11) and the November holdout are not touched. Every constant below was fixed before the
+iteration-1 rerun. A one-week smoke run (2026-02-01 to 02-08, smile, no overlay) was used only
+to check runtime and that the P&L attribution adds up; no setting was chosen from its P&L.
+Code: `src/mm/engine.py` (`Settings` defaults are iteration 1; `BASE0` holds the switches of the
+first base run), `src/mm/data.py` (`risk_params`), `src/mm/funding.py`.
+
+Notation: P perpetual price; for option i, Delta_i, Gamma_i (Black-76, per USD of forward),
+vega nu_i (USD per vol point), V_c,i coin price, r_i = F_i / P. Book: D = dW/dP (coin), Gp =
+dD/dP = sum n Gamma r (coin per USD), G1 = 0.01 P Gp (coin of delta per 1% move), V = sum n
+nu / r (USD per vol point).
+
+**Daily risk inputs** (`data.risk_params`, per currency and day d, from data before d 00:00):
+s2 = daily variance of perpetual log returns (sum of squared 5-minute returns / days, trailing
+30 days); volvol2 = daily variance of ATM IV changes in vol points^2 = (1.4826 x MAD)^2 of
+day-on-day changes of each expiry's daily median smile level (IV at k = 0), expiries 7 to 90
+days, trailing 30 days. Robust because a few bad smile fits make the plain standard deviation
+meaningless (ETH 16 vp/day plain vs 1.8 robust); hourly changes were tried first and rejected
+before any replay (fit noise times 24 gave 16 to 46 vp/day). Medians over the period: BTC 40%
+annualised vol and 1.2 vp/day vol of vol, ETH 55% and 1.65 vp/day. Data start on 2025-11-28,
+so the first days of December use 1 to 3 days of history.
+
+1. **Inventory skew (reservation price).** Reason: the base book piled up short OTM options
+   because quotes ignored inventory. Multi-asset Avellaneda-Stoikov (Gueant form): quote
+   around r_i = FV_i - shift_i, shift_i = gamma x Cov(dV_i, dW_book) over tau = 1 day, in USD
+   then / P to coin:
+   Cov = (Delta_i - V_c,i) D P^2 s2 tau + 1/2 Gamma_i r_i Gp P^4 s2^2 tau^2 + (nu_i / r_i) V volvol2 tau
+   (price and vol shocks independent, normal returns, so Var(rho^2) = 2 (s2 tau)^2).
+   **Rule for gamma, fixed:** gamma = 1 / (vega limit x volvol2 x tau). At full vega-limit usage
+   the vega term moves any option's reservation price by exactly one half-spread (1 vol point
+   of its vega); the delta and gamma terms use the same gamma. The shift is clipped to +-2
+   half-spreads (never more than one half-spread through fair value). The spread line is still
+   measured against the unskewed fair value, so the cost of skewing shows up as less spread.
+2. **Risk limits.** Reason: no gamma limit, and limits only hard-blocked fills.
+   - Gamma limit |G1| <= 5 BTC / 50 ETH (rule: a 1% move must not move delta by more than the
+     delta limit). Blocks only the risk-adding side, like the others.
+   - Linear size ramp: a fill that adds to |exposure| in delta, gamma or vega gets size x
+     min over the three of clip((1 - |usage|) / (1 - 0.5), 0, 1), usage = exposure / limit before
+     the fill: full size below 50% usage, zero at 100%. Size rounded down to the Deribit option
+     lot (0.1 BTC, 1 ETH); zero means no quote on that side. Hard limits stay as a backstop.
+   - Delta checked at every event (each order in that currency, whether or not it fills), not
+     only at fills and minute ticks: D is carried between minute recomputes by
+     D(P) = D_ref + Gp (P - P_ref) and hedged when outside the band.
+3. **Hedge band (Whalley-Wilmott 1997).** Reason: a fixed 0.5 BTC band on a short-gamma book
+   was crossed every few minutes. Half-width H = (3 lam P Gp^2 / (2 gamma))^(1/3), lam = taker
+   fee 3.5 bps + one tick / P, gamma as in item 1 (one risk aversion for the book), trade back to
+   the nearest band edge (not to zero). Clipped to [0.1 BTC / 1 ETH, 0.5 x delta limit = 2.5 BTC
+   / 25 ETH]; the cap keeps a hedged book at or below 50% delta usage, where the size ramp
+   starts. Recomputed every minute and after each fill. Note: volatility cancels in the
+   leading-order WW band (the rate of reaching the band and the risk inside it both scale with
+   sigma^2), so the band scales with gamma only; vol enters through the Greeks.
+4. **Funding.** Reason: perpetual hedge positions of 3 to 14M USD median. Deribit public
+   `get_funding_rate_history`, hourly, BTC-PERPETUAL and ETH-PERPETUAL, 2025-11-30 to 2026-11-02,
+   8,088 hours each, no gaps (`data/phase4/funding_<ccy>.parquet`). Charged per minute: a long
+   of N USD pays N / P x interest_1h / 60 coin (positive rate: longs pay). Own P&L line. Mean
+   rate over the period +2.4% a year (BTC) and +1.5% (ETH), 58% / 52% of hours positive, much
+   smaller than the 10% assumed in section 3.
+5. **Residual split.** Reason: -5.4M (smile) was unexplained. Total = spread + adverse +
+   hedging + fees + funding + residual, residual = model gap + delta + gamma + theta + vega +
+   vega convexity + basis + settlement + unexplained:
+   - model gap: q (marking-model value - fair value) at the fill (the book marks a new position
+     with the marking model, not the strategy's fair value; zero for smile);
+   - delta: D x dP; gamma: 1/2 Gp_s dP^2; theta: Th_s dt, on segments between minute ticks and
+     book changes;
+   - vega: nu x dIV at each IV re-mark (first order); vega convexity: exact IV revaluation minus
+     that; basis: exact revaluation for the change in each expiry's forward / perpetual ratio;
+   - settlement: payoff at the delivery price minus intrinsic value at the marked forward;
+   - Greeks pieces use seasoned positions only (fills older than 60 s): the first 60 s of a
+     fill are the adverse line, so they are not counted twice.
+   The convexity line was added after the smoke run showed the first-order vega term left most
+   of the re-mark P&L unexplained (accounting only, no setting changed).
+6. **Overlay control.** Random skip: in each (month, currency) skip exactly as many orders as
+   the overlay flags there, chosen uniformly with `numpy.random.default_rng(seed)`, seeds 0, 1, 2
+   (the three-seed policy of the Phase 2 refit). Reported as overlay minus random, mean and range
+   over seeds.
+
+Other changes in the same rerun: IV and basis re-mark every 5 minutes (was only at 00:00 and at
+fills, so Greeks used up to a day-old IV); the minute tick recomputes all exposures. 5 minutes and
+not 1 for runtime (the smile coefficients change only when a same-expiry trade prints).
+
+## 5. Iteration 1 results (development months 2025-12 to 2026-10)
+
+18 runs: 3 strategies x {none, widen, skip} plus random skip with seeds 0, 1, 2 per strategy,
+same 2,275,853 events, 2 processes at a time (`results/phase4_iter1_summary.csv`, `..._monthly.csv`,
+`..._inventory.csv`, `..._overlay_vs_random.csv`; runs in `data/phase4/runs_iter1/`).
+Reproduce: `python -u -m scripts.mm_base_run`, then `python -m scripts.mm_base_run report`.
+
+Whole period, thousands USD (base run of section 3 in brackets):
+
+| run | fills | spread | adverse | hedging | fees | funding | residual | total | daily Sharpe | hedges |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mark none | 347,571 | 1,453 | -85 | -224 | -1,810 | -12 | -964 | **-1,642** (-6,199) | -6.6 | 113,021 |
+| mark widen | 324,259 | 1,327 | -86 | -204 | -1,665 | 3 | -732 | -1,357 (-5,883) | -5.9 | 104,354 |
+| mark skip | 308,959 | 1,169 | -80 | -183 | -1,568 | 11 | -542 | -1,195 (-5,880) | -6.2 | 96,782 |
+| smile none | 514,819 | 2,246 | -425 | -1,840 | -3,206 | 116 | -3,189 | **-6,297** (-13,964) | -4.0 | 236,391 |
+| smile widen | 498,516 | 2,295 | -420 | -1,843 | -3,103 | 116 | -3,141 | -6,096 (-13,492) | -4.0 | 233,362 |
+| smile skip | 474,385 | 2,096 | -397 | -1,852 | -2,982 | 117 | -2,751 | -5,770 (-12,208) | -3.7 | 229,055 |
+| mlp none | 458,120 | 2,654 | -391 | -912 | -2,760 | -8 | -3,389 | **-4,806** (-10,898) | -4.3 | 190,332 |
+| mlp widen | 439,860 | 2,638 | -383 | -890 | -2,651 | -8 | -3,277 | -4,571 (-10,336) | -4.2 | 186,450 |
+| mlp skip | 420,297 | 2,434 | -361 | -885 | -2,557 | -9 | -2,898 | -4,276 (-9,128) | -3.9 | 182,154 |
+
+Random-skip controls (mean of 3 seeds, range of totals): mark -1,485 (-1,512 to -1,450), smile
+-5,696 (-5,719 to -5,675), mlp -4,399 (-4,412 to -4,391).
+
+Residual split, thousands USD (no overlay; full table in the summary CSV):
+
+| run | residual | model gap | delta | gamma | theta | vega | vega convexity | basis | settlement | unexplained |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mark | -964 | -836 | -179 | 198 | 191 | -231 | -162 | 20 | 20 | 15 |
+| smile | -3,189 | 0 | -294 | -290 | 3,642 | 8,773 | -14,888 | -422 | 94 | 196 |
+| mlp | -3,389 | -89 | -287 | -369 | 1,113 | 1,682 | -5,432 | -219 | 30 | 183 |
+
+Book size (daily 00:00 marks, median / max): BTC gross contracts mark 840 / 2,507, smile
+3,204 / 8,543, mlp 1,990 / 5,620 (base: 804, 3,027, 1,925 medians); BTC |vega| median USD/vp
+mark 884, smile 4,743, mlp 3,754 (base 2,704, 13,345, 9,516); BTC perpetual median |N| 0.6M,
+12.0M, 4.4M USD. WW band median 0.5 to 1.6 BTC and 10 to 19 ETH.
+
+Overlay minus its random-skip control (same strategy, same number of skipped orders per month
+and currency), total P&L, thousands USD, mean over seeds (range):
+
+| strategy | skip - random | widen - random | none - random | adverse line, skip - random |
+|---|---|---|---|---|
+| mark | +290 (+255 to +317) | +127 | -158 | +0.2 |
+| smile | -74 (-95 to -50) | -400 | -602 | -2 |
+| mlp | +123 (+115 to +136) | -172 | -407 | 0.0 |
+
+### Reading
+
+1. **Losses fell by 55 to 75%, but every run still loses** (all strategies, every month except
+   May 2026 for smile and mlp). The improvement is almost all hedging cost: smile -10.1M to
+   -1.8M, mark -5.5M to -0.2M. Hedged notional fell about 5.5x for smile and 24x for mark
+   (from the hedging cost at 3.6 bps per USD traded: smile about 28 to 5.1 billion USD; hedging
+   back to the WW band edge instead of to zero, band 0.5 to 2.5 BTC instead of 0.5). The extra delta risk that buys (delta line -0.2 to -0.3M) is small.
+2. **The quoting is no longer profitable on its own.** Spread + adverse + fees: mark -0.44M,
+   smile -1.39M, mlp -0.50M (base: +0.44M, +1.58M, +1.37M). The skew fills more risk-reducing
+   orders at less edge against the unskewed fair value (smile: 515k fills vs 400k, spread 2.2M
+   vs 4.6M), while option fees scale with fills. Measured against the reservation price the
+   edge is the same; the spread line now carries the cost of inventory control.
+3. **The skew controls vega, not size.** Median BTC |vega| fell 3x to 3.5x (smile 13.3k to
+   4.7k USD/vp) while gross contracts did not shrink (smile 3,204 vs 3,027): the book is now
+   balanced long and short rather than smaller. The gamma limit barely bound (2 blocked fills;
+   the ramp did the work, 43,698 smile quotes cut to zero size), but it does not cap gamma that
+   grows on its own as positions near expiry: BTC |G1| reached 51 BTC per 1% (smile) against a
+   limit of 5, and |D| at an event reached 31 BTC before the hedge. Limits still only stop new
+   fills; nothing unwinds inventory.
+4. **The residual is IV re-marking.** vega + vega convexity (the exact IV revaluation) is
+   -6.1M for smile, -3.8M mlp, -0.4M mark; theta +3.6M (smile) does not cover it, gamma is small.
+   The first-order vega line alone is misleading (+8.8M) because 5-minute re-marks move IVs by
+   large steps (the marking smile is refitted from each new trade pool), so convexity is not a
+   second-order detail here. Either the book keeps buying options whose marks fall later
+   (adverse selection beyond 60 s, in vol) or the marking model is noisy and its noise is
+   correlated with our fills; this run cannot separate the two. For mark, the model gap (-0.8M)
+   is the difference between Deribit's mark at the fill and our marking model.
+5. **Funding is small**: -12k to +119k over 11 months. The realised rate averaged 2.4% (BTC) and
+   1.5% (ETH) a year, not the 10% assumed in section 3, and the perpetual position changes sign.
+6. **Overlay vs random.** Skip beats a random skip of the same orders for mark (+0.29M) and mlp
+   (+0.12M) and loses for smile (-0.07M); widen beats random only for mark. The adverse-selection
+   line is identical to random in every case (differences under 3k), so whatever the score
+   selects, it is not 60-second toxicity: the gain appears in the inventory lines. "None minus
+   random" is negative for every strategy, i.e. quoting less helps even at random, because the
+   average fill loses money. The seed range (about 60k) is narrow because all seeds share the
+   same market path; it understates the real uncertainty, so the mlp +0.12M is weak evidence.
+
+### Weak points (stated, not fixed)
+- Settings untuned, no sensitivity run; fill haircut 100% (first in queue).
+- Gamma grows past the limit without new fills; no unwind logic.
+- The IV-re-mark loss is not yet split into adverse selection vs marking noise (e.g. by marking
+  with a smoothed or trade-weighted smile, or re-marking only on liquid strikes).
+- Funding uses the hourly rate times the position at each minute, not Deribit's exact
+  continuous accrual on mark price.
+- Unexplained remainder 15k to 197k (about 6% of the smile residual): second-order cross terms,
+  the Taylor delta between minute recomputes, re-marks of positions younger than 60 s, and the
+  price drift during hedge latency.

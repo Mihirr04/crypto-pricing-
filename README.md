@@ -278,7 +278,13 @@ the base run on 2025-12 to 2026-10: `docs/phase4_results.md`.
 Base run, in short: all nine strategy and overlay combinations lose money in every month
 (-6.2M to -14.0M USD over 11 months). Spread capture exceeds adverse selection and option fees
 (+0.4M to +1.6M), but perpetual hedging of a large short-gamma book (-5.5M to -10.1M) and the
-inventory residual dominate. No sensitivity runs yet; funding not yet modelled.
+inventory residual dominate.
+
+Iteration 1 (reservation-price skew, gamma limit and size ramp, Whalley-Wilmott band, funding,
+residual split, random-skip control): losses fall to -1.2M to -6.3M, mostly through 5x to 25x less
+hedged notional, but every run still loses. The residual is dominated by IV re-marking of the
+inventory (-0.4M to -6.1M); funding is small. The overlay beats a random skip of the same orders
+for two of three strategies (+0.12M, +0.29M), never through the 60 s adverse-selection line.
 
 ## Repository layout
     src/collect/   collector, backfill, health check, coverage and status
