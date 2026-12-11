@@ -17,6 +17,8 @@ order and every sweep has a single t, so it lies in exactly one cluster):
   (recall gain) x (precision at that level); tied scores form one block (no order dependence).
   SE by cluster bootstrap: resample G clusters with replacement (n_boot times), AP with the
   resampled cluster counts as row weights, SE = standard deviation of the bootstrap APs.
+- Top fraction q: flag the ceil(q n) highest scores, ties broken at random (fixed seed). A
+  constant score then flags a random q of rows: precision = base rate, recall = q, lift = 1.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import pandas as pd
 
 CLUSTER_MS = 60_000
 THRESHOLDS = (0.2, 0.3, 0.4, 0.5, 0.6)
+TOP_FRACTIONS = (0.1, 0.2)
 N_BOOT = 200
 
 
@@ -74,19 +77,65 @@ def lift_se(y: np.ndarray, f: np.ndarray, cl: np.ndarray) -> tuple[float, float]
     return float(lift), float(lift * np.sqrt(G / (G - 1) * np.sum(u ** 2))) if G > 1 else float("nan")
 
 
+def _ap_sorted(tp_w: np.ndarray, fp_w: np.ndarray, last: np.ndarray) -> float:
+    """AP from per-row weighted positives/negatives already in descending-score order."""
+    tp, fp = np.cumsum(tp_w)[last], np.cumsum(fp_w)[last]
+    pos = tp[-1] if len(tp) else 0.0
+    if pos <= 0:
+        return float("nan")
+    return float(np.sum(np.diff(np.r_[0.0, tp]) / pos * tp / np.maximum(tp + fp, 1e-300)))
+
+
 def bootstrap_ap_se(y: np.ndarray, score: np.ndarray, cl: np.ndarray, n_boot: int = N_BOOT,
                     seed: int = 0) -> float:
-    """SE of average precision by resampling clusters with replacement."""
+    """SE of average precision by resampling clusters with replacement. The score order does not
+    change between draws, so rows are sorted once and only the weights change."""
     G = int(cl.max()) + 1
+    o = np.argsort(-np.asarray(score, float), kind="stable")
+    s, y_o, cl_o = np.asarray(score, float)[o], np.asarray(y, float)[o], cl[o]
+    last = np.r_[s[1:] != s[:-1], True]
     rng = np.random.default_rng(seed)
     aps = np.empty(n_boot)
     for b in range(n_boot):
-        counts = np.bincount(rng.integers(0, G, G), minlength=G).astype(float)
-        aps[b] = average_precision(y, score, counts[cl])
+        w = np.bincount(rng.integers(0, G, G), minlength=G).astype(float)[cl_o]
+        aps[b] = _ap_sorted(y_o * w, (1 - y_o) * w, last)
     return float(np.nanstd(aps, ddof=1))
 
 
-def evaluate_fold(y, score, t_ms, thresholds=THRESHOLDS, n_boot: int = N_BOOT, seed: int = 0) -> dict:
+def bootstrap_ap_diff(y: np.ndarray, s1: np.ndarray, s2: np.ndarray, cl: np.ndarray,
+                      n_boot: int = N_BOOT, seed: int = 0) -> tuple[float, float]:
+    """(AP(s1) - AP(s2), paired cluster-bootstrap SE). Each draw resamples clusters once and
+    scores both models on the same weighted sample, so shared label noise cancels."""
+    y = np.asarray(y, float)
+    G = int(cl.max()) + 1
+    prep = []
+    for sc in (s1, s2):
+        o = np.argsort(-np.asarray(sc, float), kind="stable")
+        ss = np.asarray(sc, float)[o]
+        prep.append((o, np.r_[ss[1:] != ss[:-1], True]))
+    rng = np.random.default_rng(seed)
+    d = np.empty(n_boot)
+    for b in range(n_boot):
+        w = np.bincount(rng.integers(0, G, G), minlength=G).astype(float)[cl]
+        a = [_ap_sorted((y * w)[o], ((1 - y) * w)[o], last) for o, last in prep]
+        d[b] = a[0] - a[1]
+    point = average_precision(y, s1) - average_precision(y, s2)
+    return float(point), float(np.nanstd(d, ddof=1))
+
+
+def top_fraction_flags(score: np.ndarray, q: float, seed: int = 0) -> np.ndarray:
+    """1.0 for the ceil(q n) highest scores (ties broken at random, fixed seed), else 0.0."""
+    n = len(score)
+    k = int(np.ceil(q * n))
+    tie = np.random.default_rng(seed).random(n)
+    o = np.lexsort((tie, -np.asarray(score, float)))
+    f = np.zeros(n)
+    f[o[:k]] = 1.0
+    return f
+
+
+def evaluate_fold(y, score, t_ms, thresholds=THRESHOLDS, n_boot: int = N_BOOT, seed: int = 0,
+                  top_fractions=TOP_FRACTIONS) -> dict:
     """All metrics for one fold. Returns a flat dict (metric and metric_se keys)."""
     y, score, t = np.asarray(y, float), np.asarray(score, float), np.asarray(t_ms, np.int64)
     ok = np.isfinite(y) & np.isfinite(score)
@@ -103,15 +152,23 @@ def evaluate_fold(y, score, t_ms, thresholds=THRESHOLDS, n_boot: int = N_BOOT, s
         out[f"precision@{thr}"], out[f"precision@{thr}_se"] = ratio_se(y * f, f, cl)
         out[f"recall@{thr}"], out[f"recall@{thr}_se"] = ratio_se(y * f, y, cl)
         out[f"lift@{thr}"], out[f"lift@{thr}_se"] = lift_se(y, f, cl)
+    for q in top_fractions:
+        f = top_fraction_flags(score, q, seed)
+        tag = f"top{int(round(q * 100))}"
+        out[f"precision@{tag}"], out[f"precision@{tag}_se"] = ratio_se(y * f, f, cl)
+        out[f"recall@{tag}"], out[f"recall@{tag}_se"] = ratio_se(y * f, y, cl)
+        out[f"lift@{tag}"], out[f"lift@{tag}_se"] = lift_se(y, f, cl)
     return out
 
 
 def evaluate(df: pd.DataFrame, y_col: str, score_col: str, fold_col: str = "fold", t_col: str = "t",
-             thresholds=THRESHOLDS, n_boot: int = N_BOOT) -> pd.DataFrame:
+             thresholds=THRESHOLDS, n_boot: int = N_BOOT, top_fractions=TOP_FRACTIONS) -> pd.DataFrame:
     """One row per fold plus 'pooled' (all test rows together; clusters are global 60 s windows,
     so the pooled SE also accounts for windows shared across currencies)."""
     rows = []
     for f, g in df.groupby(fold_col, sort=True):
-        rows.append({"fold": f, **evaluate_fold(g[y_col], g[score_col], g[t_col], thresholds, n_boot)})
-    rows.append({"fold": "pooled", **evaluate_fold(df[y_col], df[score_col], df[t_col], thresholds, n_boot)})
+        rows.append({"fold": f, **evaluate_fold(g[y_col], g[score_col], g[t_col], thresholds, n_boot,
+                                                top_fractions=top_fractions)})
+    rows.append({"fold": "pooled", **evaluate_fold(df[y_col], df[score_col], df[t_col], thresholds, n_boot,
+                                                   top_fractions=top_fractions)})
     return pd.DataFrame(rows)

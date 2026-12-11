@@ -16,10 +16,13 @@ Fixed 2026-12-10, before any per-fold label was computed (reasons: docs/phase3_d
   effective half-spread h = s * (price - mark) / vega_coin * 100 (vol points), s = +1 taker buy,
   mark = Deribit mark price at the trade (a mid proxy: median (mark - mid) / half-spread = 0.00 to
   0.02 on the live quotes). Table = median h per currency x k/sqrt(T) bucket x T bucket over the
-  OTM population trades with t in [c - HS_WINDOW_MS, c). A cell needs HS_MIN_N trades and a
-  positive median, else the currency x T-bucket median under the same rule, else no threshold.
-- Labels of fold f (train and test rows alike): half_spread_coin = h_f / 100 * vega_coin_w,
-  toxic_N = markout_N > half_spread_coin. Markouts are unchanged.
+  OTM population trades with t in [c - HS_WINDOW_MS, c). A cell needs HS_MIN_N trades, else the
+  currency x T-bucket median (HS_MIN_N trades), else no threshold.
+- Labels of fold f (train and test rows alike), fourth round (break-even): threshold =
+  max(h_f / 100 * vega_coin_w - maker fee, tick), maker fee = min(0.0003, 0.125 * price), tick
+  0.0001 or 0.0005 coin from a price of 0.005; toxic_N = markout_N > threshold. Markouts are
+  unchanged. The third-round rule (threshold = h_f / 100 * vega_coin_w, medians required > 0) is
+  kept as rule 'effective' for comparison.
 - A fold is unusable if fewer than MIN_LABEL_COVERAGE of its labelled test orders get a threshold.
 """
 from __future__ import annotations
@@ -41,6 +44,11 @@ HS_MIN_N = 200
 MIN_LABEL_COVERAGE = 0.99
 DATA_START_MS = td.START_MS
 PRIMARY = "60s"
+# Deribit options fees and ticks (docs/phase3_dataset.md, "Fee-inclusive break-even threshold").
+MAKER_FEE_COIN = 0.0003       # 0.03% of the underlying per contract (API maker_commission)
+FEE_CAP_SHARE = 0.125         # fee per contract <= 12.5% of the option price (secondary sources)
+TICK_SMALL, TICK_LARGE, TICK_STEP_PRICE = 0.0001, 0.0005, 0.005   # coin; larger tick from 0.005
+RULES = ("breakeven", "effective")  # current rule; third-round rule (effective spread, no fees)
 
 M_LABELS = [str(i) for i in pd.IntervalIndex.from_breaks(MONEYNESS_EDGES, closed="right")]
 T_LABELS = [str(i) for i in pd.IntervalIndex.from_breaks(EXPIRY_EDGES_DAYS, closed="left")]
@@ -125,11 +133,13 @@ def cell_keys(k: np.ndarray, T: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def halfspread_table(trades: pd.DataFrame, cutoff_ms: int, window_ms: int = HS_WINDOW_MS,
-                     min_n: int = HS_MIN_N) -> pd.DataFrame:
+                     min_n: int = HS_MIN_N, require_positive: bool = False) -> pd.DataFrame:
     """Per-fold table from trades with t in [cutoff - window, cutoff) only.
 
     trades: currency, t, k, T, h_vp (effective half-spread, vol points). Returns one row per
     currency x m_bucket x t_bucket (full grid) with h_vp (NaN = no threshold), n_cell, source.
+    require_positive: the third-round rule (a median must also be > 0). The break-even rule drops
+    it, because the tick floor already keeps the threshold positive.
     """
     t = trades["t"].to_numpy(np.int64)
     w = trades[(t >= cutoff_ms - window_ms) & (t < cutoff_ms)]
@@ -144,9 +154,10 @@ def halfspread_table(trades: pd.DataFrame, cutoff_ms: int, window_ms: int = HS_W
             for e in T_LABELS:
                 c_med, c_n = cell["median"].get((ccy, m, e), np.nan), int(cell["size"].get((ccy, m, e), 0))
                 e_med, e_n = exp["median"].get((ccy, e), np.nan), int(exp["size"].get((ccy, e), 0))
-                if c_n >= min_n and c_med > 0:
+                pos = (lambda v: v > 0) if require_positive else (lambda v: np.isfinite(v))
+                if c_n >= min_n and pos(c_med):
                     h, src = c_med, "cell"
-                elif e_n >= min_n and e_med > 0:
+                elif e_n >= min_n and pos(e_med):
                     h, src = e_med, "expiry_fallback"
                 else:
                     h, src = np.nan, "none"
@@ -158,19 +169,59 @@ def halfspread_table(trades: pd.DataFrame, cutoff_ms: int, window_ms: int = HS_W
     return tab
 
 
-def fold_labels(orders: pd.DataFrame, table: pd.DataFrame) -> pd.DataFrame:
-    """half_spread_coin and toxic_N for every order under one fold's table (NaN where the table
-    has no threshold or the markout is not labelled)."""
+def maker_fee_coin(price) -> np.ndarray:
+    """Maker fee per contract, coin: min(0.0003, 12.5% of the option price)."""
+    return np.minimum(MAKER_FEE_COIN, FEE_CAP_SHARE * np.asarray(price, float))
+
+
+def tick_coin(price) -> np.ndarray:
+    """Price tick at this option price, coin: 0.0001, or 0.0005 from a price of 0.005."""
+    return np.where(np.asarray(price, float) >= TICK_STEP_PRICE, TICK_LARGE, TICK_SMALL)
+
+
+def breakeven_threshold(h_vp, vega_coin, price) -> np.ndarray:
+    """Maker's break-even markout, coin per contract: max(h / 100 * vega - fee, tick).
+    NaN where h is NaN (no table value)."""
+    H = np.asarray(h_vp, float) / 100 * np.asarray(vega_coin, float)
+    thr = np.maximum(H - maker_fee_coin(price), tick_coin(price))
+    return np.where(np.isfinite(H), thr, np.nan)
+
+
+def lookup_h(orders: pd.DataFrame, table: pd.DataFrame) -> np.ndarray:
     mb, tb = cell_keys(orders["k"].to_numpy(), orders["T"].to_numpy())
     key = pd.DataFrame({"currency": orders["currency"].to_numpy(), "m_bucket": mb, "t_bucket": tb})
-    h = key.merge(table[["currency", "m_bucket", "t_bucket", "h_vp"]], how="left",
-                  on=["currency", "m_bucket", "t_bucket"])["h_vp"].to_numpy(float)
-    hs = h / 100 * orders["vega_coin_w"].to_numpy(float)
-    out = pd.DataFrame({"h_vp": h, "half_spread_coin": hs}, index=orders.index)
+    return key.merge(table[["currency", "m_bucket", "t_bucket", "h_vp"]], how="left",
+                     on=["currency", "m_bucket", "t_bucket"])["h_vp"].to_numpy(float)
+
+
+def fold_labels(orders: pd.DataFrame, table: pd.DataFrame, rule: str = "breakeven",
+                scale: float = 1.0) -> pd.DataFrame:
+    """Threshold (coin and vol points) and toxic_N for every order under one fold's table.
+
+    rule 'breakeven' (current): threshold = max(h / 100 * vega_coin_w - maker fee, tick), fee and
+    tick at the order's VWAP. rule 'effective' (third round): threshold = h / 100 * vega_coin_w.
+    scale multiplies the final threshold (sensitivity checks only). NaN where the table has no
+    value or the markout is not labelled.
+    """
+    h = lookup_h(orders, table)
+    vega = orders["vega_coin_w"].to_numpy(float)
+    if rule == "breakeven":
+        thr = breakeven_threshold(h, vega, orders["price"].to_numpy(float))
+    elif rule == "effective":
+        thr = h / 100 * vega
+    else:
+        raise ValueError(rule)
+    thr = thr * scale
+    out = pd.DataFrame({"h_vp": h, "threshold_coin": thr, "threshold_vp": thr / vega * 100},
+                       index=orders.index)
+    if rule == "breakeven":
+        H = h / 100 * vega
+        out["floor_binds"] = np.where(np.isfinite(H), (H - maker_fee_coin(orders["price"]) <=
+                                                       tick_coin(orders["price"])).astype(float), np.nan)
     for name in td.HORIZONS:
         mk = orders[f"markout_{name}"].to_numpy(float)
-        ok = np.isfinite(mk) & np.isfinite(hs)
-        out[f"toxic_{name}"] = np.where(ok, (mk > hs).astype(float), np.nan)
+        ok = np.isfinite(mk) & np.isfinite(thr)
+        out[f"toxic_{name}"] = np.where(ok, (mk > thr).astype(float), np.nan)
     return out
 
 
@@ -194,44 +245,47 @@ def load_trades_for_tables() -> pd.DataFrame:
     return tr
 
 
-def main() -> None:
-    from src.db.connection import REPO_ROOT
-    res = REPO_ROOT / "results"
-    orders = pd.read_parquet(REPO_ROOT / "data" / "phase3" / "toxic_orders_otm.parquet")
-    trades = load_trades_for_tables()
+def fold_report(orders: pd.DataFrame, trades: pd.DataFrame, plan: list[Fold]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(one row per month, all tables). Per walk-forward fold: sizes, threshold coverage and
+    usability under the break-even rule, and test-month toxic rates under the third-round
+    ('effective') and current ('breakeven') rules. The holdout gets its table and size only."""
     t = orders["t"].to_numpy(np.int64)
-    plan = fold_plan(t)
     tables, rows = [], []
     for f in plan:
         r = {"month": f.name, "role": f.role, "train_days": round(f.train_days, 2),
              "cutoff_utc": pd.to_datetime(f.cutoff, unit="ms", utc=True)}
         if f.role in ("fold", "holdout"):
             tab = halfspread_table(trades, f.cutoff)
-            tables.append(tab.assign(month=f.name, role=f.role))
+            tables.append(tab.assign(month=f.name, role=f.role, rule="breakeven"))
             r["table_cells_own"] = int((tab["source"] == "cell").sum())
             r["table_cells_fallback"] = int((tab["source"] == "expiry_fallback").sum())
             r["table_cells_none"] = int((tab["source"] == "none").sum())
         if f.role == "fold":
+            tab_old = halfspread_table(trades, f.cutoff, require_positive=True)
+            tables.append(tab_old.assign(month=f.name, role=f.role, rule="effective"))
             tr, te = f.train_mask(t), f.test_mask(t)
-            lab = fold_labels(orders, tab)
+            new = fold_labels(orders, tab, "breakeven")
+            old = fold_labels(orders, tab_old, "effective")
             test_lab = te & orders[f"markout_{PRIMARY}"].notna().to_numpy()
-            cov = np.isfinite(lab["half_spread_coin"].to_numpy()[test_lab]).mean()
+            cov = np.isfinite(new["threshold_coin"].to_numpy()[test_lab]).mean()
+            cov_old = np.isfinite(old["threshold_coin"].to_numpy()[test_lab]).mean()
             r.update(train_orders=int(tr.sum()), test_orders=int(te.sum()),
-                     train_labelled_60s=int(lab.loc[tr, f"toxic_{PRIMARY}"].notna().sum()),
-                     test_labelled_60s=int(lab.loc[te, f"toxic_{PRIMARY}"].notna().sum()),
-                     test_threshold_coverage=cov,
-                     usable=bool(cov >= MIN_LABEL_COVERAGE),
-                     reason="" if cov >= MIN_LABEL_COVERAGE else f"threshold for only {cov:.1%} of test orders")
+                     train_labelled_60s=int(new.loc[tr, f"toxic_{PRIMARY}"].notna().sum()),
+                     test_labelled_60s=int(new.loc[te, f"toxic_{PRIMARY}"].notna().sum()),
+                     coverage=cov, usable=bool(cov >= MIN_LABEL_COVERAGE),
+                     reason="" if cov >= MIN_LABEL_COVERAGE else f"threshold for only {cov:.1%} of test orders",
+                     coverage_old=cov_old, usable_old=bool(cov_old >= MIN_LABEL_COVERAGE))
             for name in td.HORIZONS:
-                r[f"toxic_{name}_old_quote_table"] = orders.loc[te, f"toxic_{name}"].mean()
-                r[f"toxic_{name}_fold_table"] = lab.loc[te, f"toxic_{name}"].mean()
-                r[f"train_toxic_{name}_fold_table"] = lab.loc[tr, f"toxic_{name}"].mean()
+                r[f"toxic_{name}_old"] = old.loc[te, f"toxic_{name}"].mean()
+                r[f"toxic_{name}_new"] = new.loc[te, f"toxic_{name}"].mean()
+                r[f"train_toxic_{name}_new"] = new.loc[tr, f"toxic_{name}"].mean()
             for ccy in ("BTC", "ETH"):
                 c = (orders["currency"] == ccy).to_numpy()
-                r[f"toxic_60s_old_{ccy}"] = orders.loc[te & c, "toxic_60s"].mean()
-                r[f"toxic_60s_fold_{ccy}"] = lab.loc[te & c, "toxic_60s"].mean()
-            r["mean_h_vp_test_orders"] = np.nanmean(lab.loc[te, "h_vp"])
-            r["mean_old_h_vp_test_orders"] = orders.loc[te, "half_spread_vp"].mean()
+                r[f"toxic_60s_new_{ccy}"] = new.loc[te & c, "toxic_60s"].mean()
+            r["threshold_vp_old_mean"] = np.nanmean(old.loc[te, "threshold_vp"])
+            r["threshold_vp_new_mean"] = np.nanmean(new.loc[te, "threshold_vp"])
+            r["threshold_vp_new_median"] = np.nanmedian(new.loc[te, "threshold_vp"])
+            r["floor_binds_share"] = np.nanmean(new.loc[te, "floor_binds"])
         elif f.role == "holdout":
             # Sizes only: no label rate or other statistic of the holdout is computed here.
             r.update(test_orders=int(f.test_mask(t).sum()), usable=None, reason="final holdout, evaluated once")
@@ -244,10 +298,25 @@ def main() -> None:
     counts = ["table_cells_own", "table_cells_fallback", "table_cells_none", "train_orders",
               "test_orders", "train_labelled_60s", "test_labelled_60s"]
     folds[counts] = folds[counts].apply(pd.to_numeric).astype("Int64")   # NaN rows made them float
-    pd.concat(tables, ignore_index=True).to_csv(res / "phase3_halfspread_folds.csv", index=False, float_format="%.5g")
+    return folds, pd.concat(tables, ignore_index=True)
+
+
+def usable_folds(folds: pd.DataFrame, plan: list[Fold]) -> list[Fold]:
+    ok = set(folds.loc[(folds["role"] == "fold") & (folds["usable"] == True), "month"])  # noqa: E712
+    return [f for f in walk_forward_folds(plan) if f.name in ok]
+
+
+def main() -> None:
+    from src.db.connection import REPO_ROOT
+    res = REPO_ROOT / "results"
+    orders = pd.read_parquet(REPO_ROOT / "data" / "phase3" / "toxic_orders_otm.parquet")
+    trades = load_trades_for_tables()
+    plan = fold_plan(orders["t"].to_numpy(np.int64))
+    folds, tables = fold_report(orders, trades, plan)
+    tables.to_csv(res / "phase3_halfspread_folds.csv", index=False, float_format="%.5g")
     folds.to_csv(res / "phase3_folds.csv", index=False, float_format="%.6g")
     pd.set_option("display.width", 250)
-    pd.set_option("display.max_columns", 50)
+    pd.set_option("display.max_columns", 60)
     print(folds.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
 
 

@@ -1,4 +1,6 @@
 """Unit tests for the collector health check. No database, network or notifications."""
+import pytest
+
 from src.collect import health as h
 
 DAY = h.DAY_MS
@@ -96,3 +98,83 @@ def test_main_alerts_on_missed_hours(monkeypatch) -> None:
     monkeypatch.setattr(h, "check", lambda now: (True, "OK"))
     monkeypatch.setattr(h, "hourly", lambda now: ["2026-11-29 01:00Z BTC 2/12"])
     assert h.main() == 1 and sent == ["Deribit collector: missed slots"]
+
+
+# ---- cross-platform alert ----
+
+CHANNEL_VARS = ("HEALTH_WEBHOOK_URL", "HEALTH_SMTP_HOST", "HEALTH_EMAIL_TO")
+
+
+@pytest.fixture
+def no_channels(monkeypatch):
+    monkeypatch.setattr(h, "load_dotenv", lambda *a, **k: None)
+    for v in CHANNEL_VARS:
+        monkeypatch.delenv(v, raising=False)
+    calls = {"toast": 0, "post": [], "smtp": 0}
+    monkeypatch.setattr(h, "_windows_toast", lambda t, m: calls.__setitem__("toast", calls["toast"] + 1))
+    monkeypatch.setattr(h.subprocess, "run", lambda *a, **k: pytest.fail("no subprocess on Linux"))
+    return calls
+
+
+def test_notify_linux_logs_only_and_never_runs_powershell(no_channels, caplog):
+    h.notify("T", "M", platform="linux")
+    assert no_channels["toast"] == 0
+    assert any("ALERT NOTIFY T: M" in r.getMessage() for r in caplog.records)
+
+
+def test_notify_windows_uses_toast(no_channels):
+    h.notify("T", "M", platform="win32")
+    assert no_channels["toast"] == 1
+
+
+def test_notify_webhook_payload(no_channels, monkeypatch):
+    sent = []
+
+    class Resp:
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setenv("HEALTH_WEBHOOK_URL", "https://example.invalid/hook")
+    monkeypatch.setattr(h.requests, "post", lambda url, json, timeout: sent.append((url, json)) or Resp())
+    h.notify("T", "M", platform="linux")
+    assert sent == [("https://example.invalid/hook", {"title": "T", "message": "M", "text": "T: M"})]
+
+
+def test_notify_failing_channel_is_logged_not_raised(no_channels, monkeypatch, caplog):
+    monkeypatch.setenv("HEALTH_WEBHOOK_URL", "https://example.invalid/hook")
+
+    def boom(*a, **k):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(h.requests, "post", boom)
+    h.notify("T", "M", platform="linux")                      # must not raise
+    assert any("alert channel webhook failed: ConnectionError" in r.getMessage() for r in caplog.records)
+
+
+def test_notify_email(no_channels, monkeypatch):
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout):
+            sent.append((host, port))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, u, p):
+            sent.append(("login", u))
+
+        def send_message(self, msg):
+            sent.append((msg["Subject"], msg["To"]))
+
+    monkeypatch.setenv("HEALTH_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("HEALTH_EMAIL_TO", "ops@example.invalid")
+    monkeypatch.setattr(h.smtplib, "SMTP", FakeSMTP)
+    h.notify("T", "M", platform="linux")
+    assert sent == [("smtp.example.invalid", 587), ("T", "ops@example.invalid")]

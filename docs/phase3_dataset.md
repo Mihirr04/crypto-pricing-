@@ -626,3 +626,127 @@ the change that can make 2026-08 usable.
 **Approximation.** The fee and tick are evaluated at the order's VWAP. That is exact whenever all
 fills are on the same side of the cap and tick boundaries, which holds for nearly all orders
 (fills of one order differ by at most a few ticks).
+
+### Results (recomputed 2026-12-10 after the rule above was committed in a8e3488)
+
+`python -m src.features.toxic_folds` writes `results/phase3_folds.csv` (both rules per fold) and
+`results/phase3_halfspread_folds.csv` (tables for both rules, column `rule`).
+
+| test month | 60 s old (effective) | 60 s new (break-even) | BTC new | ETH new | usable | floor binds |
+|---|---|---|---|---|---|---|
+| 2026-01 | 31.6% | 7.7% | 6.9% | 9.6% | yes | 99.98% |
+| 2026-02 | 34.9% | 11.7% | 11.2% | 13.1% | yes | 100% |
+| 2026-03 | 29.6% | 7.9% | 7.0% | 9.7% | yes | 100% |
+| 2026-04 | 25.5% | 5.8% | 5.1% | 7.4% | yes | 100% |
+| 2026-05 | 21.6% | 5.2% | 4.7% | 6.3% | yes | 100% |
+| 2026-06 | 32.7% | 9.1% | 8.4% | 11.4% | yes | 99.96% |
+| 2026-07 | 24.0% | 4.8% | 4.3% | 6.8% | yes | 99.91% |
+| 2026-08 | 29.9% | 6.5% | 5.8% | 9.0% | **yes (was no, 92.2%)** | 99.83% |
+| 2026-09 | 30.9% | 7.0% | 6.4% | 8.6% | yes | 100% |
+| 2026-10 | 29.3% | 6.5% | 5.4% | 9.0% | yes | 100% |
+
+- August is usable: with non-positive medians allowed, every cell has a table value (100%
+  coverage in every fold). All 10 folds are usable.
+- **The tick floor binds for 99.8 to 100% of test orders.** The effective half-spread (mean
+  0.23 to 0.31 vp) is about the size of the fee, so H - fee is below one tick almost always. In
+  practice the label is "markout > one tick" (0.0005 coin above a price of 0.005), and the
+  half-spread tables barely matter. Mean threshold 1.0 to 1.45 vp, median 0.64 to 0.86 vp.
+- Pooled 60 s rate over the 10 folds: 7.7%. 10 s: 2.6 to 5.1%, 5 min: 10.6 to 21.2%.
+
+### Sensitivity (`scripts/label_sensitivity.py`, reporting only, the label is unchanged)
+
+Threshold scaled (usable folds, test months, 60 s):
+
+| scale | pooled rate | mean of folds | std of folds | min | max | max / min |
+|---|---|---|---|---|---|---|
+| 0.5 | 16.1% | 15.4% | 3.0 pp | 11.9% | 21.6% | 1.8 |
+| 1.0 | 7.7% | 7.2% | 2.0 pp | 4.8% | 11.7% | 2.4 |
+| 1.5 | 4.3% | 4.0% | 1.3 pp | 2.5% | 6.9% | 2.8 |
+| 2.0 | 2.6% | 2.5% | 0.8 pp | 1.5% | 4.3% | 2.9 |
+
+The rate roughly halves for each 1.5x to 2x step, and the fold ranking is the same at every
+scale (February highest, July lowest). Relative fold-to-fold spread grows with the threshold.
+
+Mark vs quoted mid, 2026-12-01 to 12-09 (after the holdout, the holdout is not read). Only 761
+OTM trades have a quote snapshot of the same instrument at most 5 min earlier (snapshots are
+sparse because the laptop was in standby), so every cell uses the fallback or nothing. Median h:
+trade mark 0.110 vp, snapshot mid 0.158 vp, snapshot mark 0.017 vp. Under the break-even rule the
+floor binds for 100% of the 21,448 December orders with any reference, so the rate is 17.1% for
+all three. Under the old rule mark and mid agree (28.45% vs 28.47%). Weak: the sample is small,
+and the snapshot mark result (h near 0) is not explained.
+
+### Missing indicator for d_atm_iv_1h (approved)
+
+`d_atm_missing = 1[d_atm_iv_1h is NaN]`, and d_atm_iv_1h := 0 where missing
+(`src/models/toxic_baselines.add_missing_indicator`). Both use only the row's own feature, which
+is built from data before t.
+
+### Baselines (`src/models/toxic_baselines.py`)
+
+Protocol: 60 s label, the 10 usable folds, labels from each fold's own table, train = labelled
+orders with t < cutoff, test = labelled orders in the test month. Rows from 2026-11-01 on are
+dropped before anything else, so the holdout is never read.
+
+- Base rate: every test order scores the fold's training rate.
+- Logistic regression on the 11 step 1 features plus d_atm_missing. ln(size_ratio) and
+  ln(1 + secs_since_last) (heavy tails). Remaining NaNs (size_ratio 0.04%, secs_since_last 0.5%,
+  perp_ret_5m 30 orders) take the training median. Inputs standardized with training mean and
+  SD. Newton-Raphson maximum likelihood with ridge lambda = 1 on the slopes (numerical safety
+  only; with 0.6 to 2.6 M rows it changes nothing material).
+- Ablation: the same model without d_atm_iv_1h and d_atm_missing.
+- Paired comparison: each bootstrap draw resamples 60 s clusters once and scores both models on
+  the same weighted sample (`toxic_eval.bootstrap_ap_diff`, 200 draws).
+- Top q%: the ceil(q n) highest scores, ties broken at random with a fixed seed (a constant
+  score flags a random q%: lift 1).
+
+| fold | n test | base rate | PR-AUC base | PR-AUC LR (SE) | LR - base (z) | top 10% P / R / lift | top 20% P / R / lift |
+|---|---|---|---|---|---|---|---|
+| 2026-01 | 291,011 | 7.7% | 0.077 | 0.117 (0.006) | +0.040 (8.8) | 14.1% / 18.3% / 1.83 | 12.0% / 31.1% / 1.56 |
+| 2026-02 | 389,087 | 11.7% | 0.117 | 0.153 (0.004) | +0.036 (12.5) | 17.9% / 15.3% / 1.53 | 16.2% / 27.7% / 1.38 |
+| 2026-03 | 336,241 | 7.9% | 0.079 | 0.102 (0.004) | +0.024 (7.4) | 11.7% / 14.9% / 1.49 | 10.7% / 27.4% / 1.37 |
+| 2026-04 | 233,426 | 5.8% | 0.058 | 0.089 (0.004) | +0.031 (10.3) | 10.4% / 17.9% / 1.79 | 9.0% / 30.7% / 1.54 |
+| 2026-05 | 193,303 | 5.2% | 0.052 | 0.078 (0.004) | +0.026 (9.1) | 9.5% / 18.3% / 1.83 | 8.2% / 31.3% / 1.57 |
+| 2026-06 | 252,606 | 9.1% | 0.091 | 0.141 (0.006) | +0.050 (11.1) | 17.0% / 18.7% / 1.87 | 14.5% / 31.9% / 1.59 |
+| 2026-07 | 197,121 | 4.8% | 0.048 | 0.076 (0.006) | +0.028 (6.7) | 9.2% / 19.2% / 1.92 | 7.8% / 32.4% / 1.62 |
+| 2026-08 | 177,451 | 6.5% | 0.065 | 0.116 (0.010) | +0.051 (6.4) | 13.6% / 21.0% / 2.10 | 11.2% / 34.4% / 1.72 |
+| 2026-09 | 146,585 | 7.0% | 0.070 | 0.102 (0.005) | +0.032 (10.1) | 12.7% / 18.1% / 1.81 | 10.9% / 31.1% / 1.55 |
+| 2026-10 | 153,871 | 6.5% | 0.065 | 0.101 (0.004) | +0.036 (11.7) | 12.5% / 19.3% / 1.93 | 10.3% / 31.7% / 1.58 |
+| pooled | 2,370,702 | 7.7% | 0.072 | 0.113 (0.002) | +0.041 (28.5) | 13.6% / 17.6% / 1.76 | 11.7% / 30.4% / 1.52 |
+
+The base-rate predictor has PR-AUC = base rate and lift 1 in each fold, as it should. Pooled,
+its PR-AUC is 0.072, below the 7.7% pooled base rate, because its score changes between folds.
+LR beats it by more than 2 paired SE in 10 of 10 folds. The gain is real but modest: lift 1.5
+to 2.1 at the top 10%.
+
+d_atm_iv_1h with its indicator: pooled PR-AUC +0.008 (SE 0.0009, z 9.4) over the ablation. Above
+2 SE in 5 of 10 folds (Feb, Apr, Jun, Aug, Oct). Zero to slightly negative in the rest (March
+-0.003, z -1.7). Keep it; the effect is small and unstable by month.
+
+LR coefficients (standardized), top 10 by |mean| over folds, all with the same sign in every fold:
+is_eth +0.169, secs_since_last -0.167, d_atm_missing -0.151, T -0.140, perp_ret_1m +0.112,
+k -0.087, d_atm_iv_1h +0.084, perp_ret_5m -0.066, flow_imb_5m +0.035, size_ratio +0.032
+(`results/phase3_baselines_coefs_summary.csv`).
+
+### Tests (fourth round)
+
+- `tests/test_toxic_folds.py`: fee cap (min(0.0003, 12.5% of price)), tick step at 0.005, six
+  break-even threshold cases (no floor, 0.0005 floor, 0.0001 floor, capped fee, negative h, NaN),
+  floor flag and scale, and non-positive medians kept under the new rule.
+- `tests/test_toxic_baselines.py`: missing indicator, training-only transform statistics, and
+  logistic coefficients recovered on simulated data.
+- `tests/test_toxic_eval.py`: sort-once bootstrap equals the direct weighted AP, top-fraction
+  flags and the constant-score null, paired AP difference.
+- `tests/test_health.py`: alert channels per platform, webhook payload, email, and a failing
+  channel being logged, not raised.
+
+### Weak points of this round
+
+- The label is effectively a one-tick rule. The fee-inclusive formula is economically right, but
+  with H close to the fee it reduces to the floor, so the per-fold table work barely affects the
+  label. An Optiver or SIG interviewer would ask why not state the label as "markout > 1 tick" directly.
+- The fee cap comes from secondary sources. The official fee page returned 403. It binds only
+  below a price of 0.0024 coin.
+- perp_ret and flow_imb are not signed by the taker's direction (side x sign(delta)). A linear
+  model cannot express "the taker trades with the move". Signed versions should come before the
+  XGBoost comparison, or LR is handicapped.
+- The mark vs mid check has 761 trades. It is underpowered.

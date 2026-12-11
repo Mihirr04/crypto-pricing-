@@ -126,20 +126,74 @@ def test_table_fallback_and_no_threshold_rules():
     assert tab.loc[("BTC", "(0.2, 0.5]", e), "h_vp"] == 0.4                    # median of all 300
     assert tab.loc[("ETH", "(-0.2, 0.2]", e), "source"] == "none"              # no ETH trades
     neg = tr.assign(h_vp=-0.1)
-    assert (tf.halfspread_table(neg, cutoff)["source"] == "none").all()       # non-positive: none
+    assert (tf.halfspread_table(neg, cutoff, require_positive=True)["source"] == "none").all()
 
 
-def test_fold_labels_math():
+def test_fold_labels_effective_rule_math():
     o = pd.DataFrame({"currency": ["BTC", "BTC", "ETH"], "k": [0.0, 0.0, 0.0], "T": [20 / 365] * 3,
-                      "vega_coin_w": [0.5, 0.5, 0.5], "markout_10s": [0.003, 0.001, 0.009],
+                      "vega_coin_w": [0.5, 0.5, 0.5], "price": [0.02] * 3, "markout_10s": [0.003, 0.001, 0.009],
                       "markout_60s": [0.003, np.nan, 0.009], "markout_5m": [0.003, 0.001, 0.009]})
     tab = pd.DataFrame({"currency": ["BTC", "ETH"], "m_bucket": ["(-0.2, 0.2]"] * 2,
                         "t_bucket": ["[7.0, 30.0)"] * 2, "h_vp": [0.4, np.nan]})
-    lab = tf.fold_labels(o, tab)
-    np.testing.assert_allclose(lab["half_spread_coin"].to_numpy()[:2], [0.002, 0.002])
+    lab = tf.fold_labels(o, tab, "effective")
+    np.testing.assert_allclose(lab["threshold_coin"].to_numpy()[:2], [0.002, 0.002])
     assert lab["toxic_10s"].tolist()[:2] == [1.0, 0.0]
     assert np.isnan(lab["toxic_60s"].iloc[1])                               # unlabelled markout
     assert np.isnan(lab["toxic_10s"].iloc[2])                               # no threshold
+
+
+# ---- fee-inclusive break-even threshold ----
+
+def test_maker_fee_cap():
+    # min(0.0003, 12.5% of price): the cap binds below a price of 0.0024 coin.
+    np.testing.assert_allclose(tf.maker_fee_coin([0.0008, 0.0024, 0.01, 0.2]),
+                               [0.0001, 0.0003, 0.0003, 0.0003])
+
+
+def test_tick_step():
+    np.testing.assert_allclose(tf.tick_coin([0.0049, 0.005, 0.03]), [0.0001, 0.0005, 0.0005])
+
+
+def test_breakeven_threshold_cases():
+    # H = h / 100 * vega.
+    # a) H = 0.004, price 0.02: 0.004 - 0.0003 = 0.0037 > tick 0.0005 -> 0.0037
+    # b) H = 0.0006, price 0.02: 0.0006 - 0.0003 = 0.0003 < tick 0.0005 -> floor 0.0005
+    # c) H = 0.0002, price 0.003: 0.0002 - 0.0003 < 0 -> small tick 0.0001
+    # d) H = 0.0004, price 0.0016: capped fee 0.0002 -> 0.0002 > tick 0.0001
+    # e) negative h (taker traded through mark): floor
+    # f) no table value: NaN
+    h = np.array([0.8, 0.12, 0.04, 0.08, -0.5, np.nan])
+    vega = np.full(6, 0.5)
+    price = np.array([0.02, 0.02, 0.003, 0.0016, 0.02, 0.02])
+    np.testing.assert_allclose(tf.breakeven_threshold(h, vega, price),
+                               [0.0037, 0.0005, 0.0001, 0.0002, 0.0005, np.nan])
+
+
+def test_breakeven_labels_floor_flag_and_scale():
+    o = pd.DataFrame({"currency": ["BTC"] * 3, "k": [0.0] * 3, "T": [20 / 365] * 3, "vega_coin_w": [0.5] * 3,
+                      "price": [0.02, 0.02, 0.003], "markout_10s": [0.0006, 0.0004, 0.00011],
+                      "markout_60s": [0.0006, 0.0004, 0.00011], "markout_5m": [0.0006, 0.0004, 0.00011]})
+    tab = pd.DataFrame({"currency": ["BTC"], "m_bucket": ["(-0.2, 0.2]"], "t_bucket": ["[7.0, 30.0)"], "h_vp": [0.12]})
+    lab = tf.fold_labels(o, tab)                                            # breakeven by default
+    # H = 0.12 / 100 * 0.5 = 0.0006; H - fee = 0.0003: below the 0.0005 tick at price 0.02 (floor),
+    # above the 0.0001 tick at price 0.003 (no floor).
+    np.testing.assert_allclose(lab["threshold_coin"], [0.0005, 0.0005, 0.0003])
+    assert lab["floor_binds"].tolist() == [1.0, 1.0, 0.0]
+    assert lab["toxic_60s"].tolist() == [1.0, 0.0, 0.0]
+    np.testing.assert_allclose(lab["threshold_vp"], np.array([0.0005, 0.0005, 0.0003]) / 0.5 * 100)
+    lab2 = tf.fold_labels(o, tab, scale=2.0)
+    np.testing.assert_allclose(lab2["threshold_coin"], [0.001, 0.001, 0.0006])
+    assert lab2["toxic_60s"].tolist() == [0.0, 0.0, 0.0]
+
+
+def test_breakeven_table_keeps_non_positive_medians():
+    cutoff = ms("2026-03-01")
+    tr = pd.DataFrame({"currency": "BTC", "t": np.full(300, cutoff - DAY), "T": 20 / 365, "k": 0.0,
+                       "h_vp": -0.1})
+    tab = tf.halfspread_table(tr, cutoff).set_index(["currency", "m_bucket", "t_bucket"])
+    assert tab.loc[("BTC", "(-0.2, 0.2]", "[7.0, 30.0)"), "h_vp"] == pytest.approx(-0.1)
+    old = tf.halfspread_table(tr, cutoff, require_positive=True)
+    assert (old["source"] == "none").all()
 
 
 def test_effective_half_spread_sign():

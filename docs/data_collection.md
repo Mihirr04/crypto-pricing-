@@ -106,6 +106,13 @@ are not affected: the daily backfill restores them from the history API.
 - Alerts (Windows notification) if any newly logged hour misses more than 10% of its slots for
   either currency, i.e. 2 or more of 12.
 
+**Status 2026-12-11 01:00 UTC.** From the fix (22:50 UTC) to 01:00 UTC: 26 slots per currency.
+Slots while the laptop was awake: 24, missed 1 (00:35: Task Scheduler never started it, two
+minutes after a standby exit; no log line). Slots during Modern Standby: 2 (00:05, 00:30), both
+missed. The 211/215 missed slots in the 24 h status are almost all from before the fix, during
+standby (01:00 to 14:28 UTC on 2026-12-10). Wake-to-run has not fired: `powercfg /lastwake` lists
+no wake source, and no night on AC has passed since WakeToRun was set.
+
 **Status 2026-12-10 23:20 UTC.** Since the fix (22:47 UTC): 22:00 hour 12/12 BTC and 12/12 ETH,
 23:00 hour every due slot collected, no stuck `running` rows. Wake-to-run has **not fired yet**:
 the System log shows no standby or wake event since the change, so it is still unverified. Check
@@ -154,9 +161,13 @@ the collector is Windows-specific except the health alert and the scheduler.
    `systemctl enable --now deribit-collector.timer`; inspect with `systemctl list-timers` and
    `journalctl -u deribit-collector`. Cron alternative:
    `*/5 * * * * sleep 30 && cd /opt/crypto-pricing && flock -n /tmp/collector.lock timeout 240 .venv/bin/python -m src.collect.collector`.
-5. **Alerts.** `health.notify` shows a Windows notification through `powershell.exe`; on Linux
-   that call raises `FileNotFoundError`. Before moving, add a Linux notifier (an email or a
-   webhook such as ntfy or Slack) selected by platform. This is the only code change needed.
+5. **Alerts.** `health.notify` is cross-platform (2026-12-11). It always writes an ERROR log
+   line `ALERT NOTIFY ...`; on Windows it also shows a toast. On any platform it can also POST
+   JSON `{"title", "message", "text"}` to `HEALTH_WEBHOOK_URL` (ntfy, Slack and most chat
+   webhooks) and send one email through `HEALTH_SMTP_HOST`, `HEALTH_SMTP_PORT` (default 587,
+   STARTTLS), `HEALTH_SMTP_USER`, `HEALTH_SMTP_PASSWORD`, `HEALTH_EMAIL_FROM`, `HEALTH_EMAIL_TO`,
+   all read from `.env`. A failing channel is logged and never crashes the health check. On Linux,
+   set at least the webhook or the email, otherwise the log line is the only alert.
 6. **Where the data lives.** PostgreSQL on the VM disk (`/var/lib/postgresql/18/main`), logs in
    `/opt/crypto-pricing/logs`. Nightly `pg_dump -Fc deribit` to object storage (keep 14 days)
    so a lost VM costs at most a day.

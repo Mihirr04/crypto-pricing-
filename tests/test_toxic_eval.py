@@ -79,3 +79,40 @@ def test_evaluate_per_fold_and_pooled():
     assert out.loc["2026-01", "lift@0.5"] > 1 and out.loc["2026-01", "lift@0.5_se"] > 0
     rand = ev.evaluate_fold(df["y"].fillna(0), rng.random(n), df["t"], n_boot=0)
     assert rand["pr_auc"] == pytest.approx(rand["base_rate"], abs=0.03)     # random score: AP ~ base rate
+
+
+def test_bootstrap_ap_matches_weighted_ap():
+    # The sort-once bootstrap must equal the direct weighted AP for the same weights.
+    rng = np.random.default_rng(5)
+    y, s = rng.integers(0, 2, 500).astype(float), np.round(rng.random(500), 2)   # ties included
+    cl = ev.clusters(np.sort(rng.integers(0, 60_000 * 50, 500)))
+    G = cl.max() + 1
+    w = np.bincount(np.random.default_rng(9).integers(0, G, G), minlength=G).astype(float)[cl]
+    o = np.argsort(-s, kind="stable")
+    last = np.r_[s[o][1:] != s[o][:-1], True]
+    assert ev._ap_sorted((y * w)[o], ((1 - y) * w)[o], last) == pytest.approx(ev.average_precision(y, s, w))
+
+
+def test_top_fraction_flags_and_constant_score_null():
+    s = np.array([0.9, 0.1, 0.5, 0.7, 0.3, 0.2, 0.8, 0.4, 0.6, 0.0])
+    np.testing.assert_array_equal(np.flatnonzero(ev.top_fraction_flags(s, 0.2)), [0, 6])
+    rng = np.random.default_rng(6)
+    n = 50_000
+    y = (rng.random(n) < 0.1).astype(float)
+    out = ev.evaluate_fold(y, np.full(n, 0.1), np.arange(n) * 1000, thresholds=(), n_boot=0)
+    assert out["lift@top10"] == pytest.approx(1.0, abs=0.08)
+    assert out["recall@top10"] == pytest.approx(0.1, abs=0.01)
+    assert out["pr_auc"] == pytest.approx(y.mean())                        # one tie block
+
+
+def test_paired_ap_diff():
+    rng = np.random.default_rng(7)
+    n = 20_000
+    y = (rng.random(n) < 0.1).astype(float)
+    good = y + rng.normal(0, 1, n)
+    cl = ev.clusters(np.arange(n) * 3000)
+    d, se = ev.bootstrap_ap_diff(y, good, good, cl, n_boot=20)
+    assert d == 0 and se == 0                                               # identical scores
+    d, se = ev.bootstrap_ap_diff(y, good, rng.random(n), cl, n_boot=50)
+    assert d == pytest.approx(ev.average_precision(y, good) - ev.average_precision(y, rng.random(n)), abs=0.02)
+    assert d / se > 5

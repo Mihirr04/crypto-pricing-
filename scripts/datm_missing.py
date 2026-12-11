@@ -95,7 +95,7 @@ def main() -> None:
         te = f.test_mask(o["t"].to_numpy(np.int64))
         tab = tf.halfspread_table(trades, f.cutoff)
         lab = tf.fold_labels(o.loc[te], tab)
-        if np.isfinite(lab["half_spread_coin"].to_numpy()[o.loc[te, "markout_60s"].notna().to_numpy()]).mean() < tf.MIN_LABEL_COVERAGE:
+        if np.isfinite(lab["threshold_coin"].to_numpy()[o.loc[te, "markout_60s"].notna().to_numpy()]).mean() < tf.MIN_LABEL_COVERAGE:
             continue                                               # unusable fold
         o.loc[te, "toxic_fold_60s"] = lab["toxic_60s"].to_numpy()
 

@@ -1,0 +1,4 @@
+reference,trades,median_h_vp,dec_orders_labelled_60s,toxic_60s,floor_binds,mean_threshold_vp,toxic_60s_effective_rule
+trademark,761,0.110447,21448,0.170599,1,2.07059,0.284502
+qmark,761,0.0166493,21448,0.170599,1,2.07059,0.375886
+mid,761,0.157563,21448,0.170599,1,2.07059,0.284735

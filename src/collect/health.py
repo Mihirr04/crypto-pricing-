@@ -21,8 +21,14 @@ notification is sent. Each hour is therefore logged and alerted at most once.
 import datetime as dt
 import json
 import logging
+import os
+import smtplib
 import subprocess
 import sys
+from email.message import EmailMessage
+
+import requests
+from dotenv import load_dotenv
 
 from src.collect.collector import SLOT_MS, setup_logging, slot_start
 from src.collect.deribit_client import now_ms
@@ -107,7 +113,53 @@ def hourly_check(conn, now: int, last_logged_ms: int | None) -> tuple[list[str],
     return lines, alerts, hours[-1]
 
 
-def notify(title: str, message: str) -> None:
+def notify(title: str, message: str, platform: str | None = None) -> None:
+    """Send an alert on every configured channel. Never raises (a failed channel is logged).
+
+    - Always: an ERROR log line (the log is the record on every platform).
+    - Windows: a toast notification (_windows_toast).
+    - Optional, any platform, configured in .env (read with python-dotenv):
+      HEALTH_WEBHOOK_URL: POST JSON {"title", "message", "text"} (works with ntfy, Slack and most
+      chat webhooks; "text" is title and message joined);
+      HEALTH_SMTP_HOST, HEALTH_SMTP_PORT (default 587, STARTTLS), HEALTH_SMTP_USER,
+      HEALTH_SMTP_PASSWORD, HEALTH_EMAIL_FROM, HEALTH_EMAIL_TO: one plain-text email.
+    On Linux with neither configured, the log line is the only alert.
+    """
+    platform = platform or sys.platform
+    log.error("ALERT NOTIFY %s: %s", title, message)
+    load_dotenv(REPO_ROOT / ".env")
+    channels = []
+    if platform == "win32":
+        channels.append(("windows toast", lambda: _windows_toast(title, message)))
+    if os.getenv("HEALTH_WEBHOOK_URL"):
+        channels.append(("webhook", lambda: _webhook(os.environ["HEALTH_WEBHOOK_URL"], title, message)))
+    if os.getenv("HEALTH_SMTP_HOST") and os.getenv("HEALTH_EMAIL_TO"):
+        channels.append(("email", lambda: _email(title, message)))
+    for name, send in channels:
+        try:
+            send()
+        except Exception as exc:  # an alert channel must never crash the health check
+            log.error("alert channel %s failed: %s", name, type(exc).__name__)
+
+
+def _webhook(url: str, title: str, message: str) -> None:
+    requests.post(url, json={"title": title, "message": message, "text": f"{title}: {message}"},
+                  timeout=10).raise_for_status()
+
+
+def _email(title: str, message: str) -> None:
+    msg = EmailMessage()
+    to = os.environ["HEALTH_EMAIL_TO"]
+    msg["Subject"], msg["From"], msg["To"] = title, os.getenv("HEALTH_EMAIL_FROM", to), to
+    msg.set_content(message)
+    with smtplib.SMTP(os.environ["HEALTH_SMTP_HOST"], int(os.getenv("HEALTH_SMTP_PORT", "587")), timeout=15) as smtp:
+        smtp.starttls()
+        if os.getenv("HEALTH_SMTP_USER"):
+            smtp.login(os.environ["HEALTH_SMTP_USER"], os.getenv("HEALTH_SMTP_PASSWORD", ""))
+        smtp.send_message(msg)
+
+
+def _windows_toast(title: str, message: str) -> None:
     """Windows toast notification via the WinRT API in Windows PowerShell (no extra packages)."""
     esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "''")
     script = (
