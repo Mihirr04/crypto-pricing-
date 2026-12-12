@@ -222,13 +222,81 @@ at a limit.
 - **Development:** 2025-12 to 2026-10. All design and parameter choices (h_vp level, overlay q
   and w, limits, band) are made on these months. November 2026 is replayed and reported, but
   not used for any choice (it was already used once as the Phase 3 holdout).
-- **Final test:** all data after 2026-12-10, used once. Before it is run: the end date is fixed
+- **Final test:** all data after 2026-12-10, used once (pre-registered in section 6a, which
+  replaces the end date below with 2026-12-31). Before it is run: the end date is fixed
   in advance (proposal: 2027-01-31, about 7 weeks), trades are backfilled so the period is
   complete despite collector standby gaps, and the models are frozen and refitted on data before
   2026-12-10 with their frozen procedures (Phase 2 smile_mlp with saved weights, the guard
   thresholds from that training window; Phase 3 quote-time classifier at cutoff 2026-12-10 -
   5 min). The strategy parameters, engine code and refits are committed before the run; the run
   script refuses to run twice, as the Phase 3 holdout did.
+
+## 6a. Final test pre-registration (recorded 2026-12-11, before any test-window data is loaded)
+
+Committed before any trade, bar, quote or funding record after 2026-12-10 is backfilled or read
+by analysis code. The frozen configuration is `config/phase4_frozen.json` (commit 75532fa); no
+setting, rule or line of engine code changes between this commit and the run, except the data
+plumbing listed under "Procedure", which is written and committed before the backfill.
+
+**Change to section 6, decided now:** the test window is **2026-12-11 00:00 to 2027-01-01 00:00
+UTC** (21 days), not to 2027-01-31. 2026-12-10 is not used: it is the 1-day embargo between the
+model training cutoff and the test. The window is short; see "Power" below.
+
+**Procedure (once, in early January 2027):**
+1. Backfill option trades (with Deribit's mark price per trade), perpetual and dated-future
+   trades and 1 s bars, and hourly funding for 2026-11-28 to 2026-12-31 from history.deribit.com,
+   with the existing backfill code. Run the Phase 1 audit (`trade_seq` gaps, staleness) on the
+   window and report it. Gaps are reported, not repaired by hand, and do not stop the run.
+2. Build the Phase 2 dataset, the Phase 3 orders and the Phase 4 inputs (trade-level mark IV,
+   strictly-prior mark, trailing smiles, risk parameters, delivery prices) for the window with
+   the committed code. Trailing features may read data from before 2026-12-11 (they always look
+   back); nothing reads data after the event.
+3. Refit, with the frozen procedures and hyperparameters: Phase 2 `smile_mlp` (3 seeds, weights
+   saved) on all trades with t < 2026-12-10 00:00 UTC, guard thresholds from that training
+   window; Phase 3 quote-time GBM on orders with t < 2026-12-10 00:00 UTC - 5 min. Overlay
+   threshold: the 90% quantile of the out-of-sample quote-time scores of November 2026 (the 2026-11
+   fold model scoring November orders; scores only, no November label is read), as in the
+   development rule "previous month's scores".
+4. Event population and engine as in development: Phase 3 OTM orders with T >= 1 day that have a
+   trailing smile, an MLP fair IV and a mark; the book starts flat at 2026-12-11 00:00 UTC; the
+   replay ends 2027-01-01 00:00 UTC; positions open at the end are marked with the marking model
+   and their value is reported as its own line.
+5. Run script `scripts/mm_final.py`: asserts that the frozen config file is unchanged (git blob
+   id `29da451686f17092cda4c9dfc4a189c747fef55a`, `git hash-object config/phase4_frozen.json`),
+   writes `results/phase4_final_RUN.txt` and refuses to run if that file exists, like the
+   Phase 3 holdout.
+
+**Runs (all with every frozen setting; only the named field differs):**
+
+| role | strategy | overlay | fees |
+|---|---|---|---|
+| **primary** | mark | none | VIP1 (frozen) |
+| primary, conservative fee reading | mark | none | Standard |
+| secondary | smile, mlp | none | VIP1 and Standard |
+| secondary, overlay | mark, smile, mlp | skip | VIP1 |
+| secondary, control | mark, smile, mlp | random skip, seeds 0, 1, 2 | VIP1 |
+
+**Reported for every run:** total P&L (USD), the P&L split (spread, adverse, hedging, fees,
+funding, residual and its split, end-of-window open-position value), fills and fill rate,
+daily P&L at 00:00 UTC marks (21 days), daily Sharpe = mean / sd x sqrt(365) with a 95% bootstrap
+CI, maximum drawdown and worst day. Overlay: skip minus random skip (mean and range over seeds).
+
+**Bootstrap, fixed now:** resample the 21 daily P&Ls with replacement (iid days), 10,000
+resamples, `numpy.random.default_rng(0)`, percentile 95% interval for the Sharpe and for the
+total. Iid days ignore autocorrelation; with 21 days a block bootstrap has too few blocks to help,
+which is stated with the result.
+
+**Power, stated before the result.** The frozen configuration made +27k USD in 11 development
+months (about +1.7k per 3 weeks, daily Sharpe about 0). A 21-day test cannot distinguish that
+from zero: the CI will almost surely include 0. What the test can show: a loss far outside the
+development daily distribution (the configuration breaks out of sample), and whether the
+ordering (mark loses least; widening and skipping help) and the decomposition (residual and model
+gap drive the losses of the model fair values) hold on unseen data. No claim of profitability
+will be made from this window.
+
+**After the run:** results are reported as they are, in `docs/phase4_results.md` and the README,
+including a loss. Nothing is retuned on the test window. Any later change makes every later
+number a development result, labelled as such.
 
 ## 7. Assumptions an Optiver or SIG interviewer would attack
 
