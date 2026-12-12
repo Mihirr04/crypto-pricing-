@@ -602,6 +602,92 @@ the currencies makes it fire more on ETH in the early folds (ETH ATM vol is high
   December. A fair forward test needs stressed months after 2026-12-10, with the rule frozen
   as it is now.
 
+## Step 5: Deribit's strictly-prior mark as a benchmark (added 2026-12-11, evaluation only)
+
+Added after Phase 4 found that quoting off Deribit's mark loses less than quoting off the
+smile or the MLP. Evaluation only: no model is refitted or changed, the saved step 3
+predictions are scored. Development data only (test months 2025-12 to 2026-12-09); nothing after
+2026-12-10 is read. Run: `python -m scripts.phase2_vs_mark`; files
+`results/phase2_vs_mark_{overall,by_month,by_moneyness,by_currency,by_age,by_side}.csv`.
+
+**Benchmark.** `mark_prior` = Deribit's mark IV of the latest trade of the same (currency,
+expiry, strike) strictly before the trade and at most 1 hour old (the Phase 4 mark strategy's fair
+value, `src.mm.data.prior_mark`). The mark IV is the mark price in that earlier trade's record,
+solved with Black-76 at that trade's forward. Median age 0.95 min, 90th percentile 28.5 min.
+Also shown, as a reference and not a predictor: `mark_at_t`, the mark in the trade's own record.
+
+**Rows.** The 2,551,029 step 3 common rows, restricted to trades with a prior mark:
+2,046,490 (BTC 81.5%, ETH 75.8% of their common rows). Busy strikes are over-represented, since
+the prior mark needs a recent trade at the same strike.
+
+**Comparison.** Error e = prediction - trade IV, vol points. Paired gain over the mark
+d = |e_mark| - |e_model| (positive = model better), mean with a standard error clustered by UTC
+day. `smile_mlp` is the mean of the 3 seed predictions (side-specific: it sees the taker
+direction; the mark does not).
+
+| predictor | MAE (vp) | median (vp) | bias (vp) | MAE (coin) | gain vs mark_prior (SE) |
+|---|---|---|---|---|---|
+| trailing_smile | 1.582 | 0.759 | -0.16 | 6.09e-4 | -0.685 (0.070) |
+| smile_mlp | 1.451 | 0.689 | -0.07 | 5.68e-4 | -0.554 (0.092) |
+| smile_mlp_guard (not out of sample) | 1.397 | 0.684 | -0.09 | 5.33e-4 | -0.500 (0.071) |
+| **mark_prior** | **0.897** | **0.449** | -0.02 | **2.99e-4** | |
+| mark_at_t (reference, known at t) | 0.718 | 0.376 | +0.01 | 2.26e-4 | |
+
+**By month** (MAE vp; gain of `smile_mlp` over the mark, SE in brackets):
+
+| month | smile | smile_mlp | mark_prior | gain smile_mlp |
+|---|---|---|---|---|
+| 2025-12 | 1.15 | 1.15 | 0.78 | -0.38 (0.05) |
+| 2026-01 | 0.99 | 0.95 | 0.79 | -0.16 (0.06) |
+| 2026-02 | 2.35 | 2.30 | 1.11 | -1.19 (0.29) |
+| 2026-03 | 1.35 | 1.05 | 0.84 | -0.21 (0.03) |
+| 2026-04 | 1.00 | 0.85 | 0.78 | -0.08 (0.01) |
+| 2026-05 | 0.91 | 0.76 | 0.63 | -0.13 (0.02) |
+| 2026-06 | 1.54 | 1.16 | 0.76 | -0.39 (0.07) |
+| 2026-07 | 0.84 | 0.69 | 0.58 | -0.12 (0.02) |
+| 2026-08 | 1.59 | 1.36 | 0.88 | -0.48 (0.12) |
+| 2026-09 | 1.27 | 1.11 | 0.81 | -0.30 (0.05) |
+| 2026-10 | 1.28 | 1.11 | 0.81 | -0.30 (0.07) |
+| 2026-11 | 2.05 | 1.78 | 0.96 | -0.82 (0.28) |
+| 2026-12 (1 to 9) | 5.32 | 5.78 | 2.39 | -3.40 (1.02) |
+
+**By moneyness** (k / sqrt(T); MAE vp, median in brackets):
+
+| bucket | n | smile | smile_mlp | mark_prior | gain smile_mlp (SE) |
+|---|---|---|---|---|---|
+| <= -1.0 | 139,834 | 3.68 (2.00) | 3.49 (1.98) | 2.04 (1.09) | -1.45 (0.29) |
+| (-1.0, -0.5] | 223,677 | 1.81 (1.04) | 1.63 (0.94) | 0.81 (0.51) | -0.82 (0.11) |
+| (-0.5, -0.2] | 279,050 | 1.26 (0.70) | 1.17 (0.63) | 0.63 (0.37) | -0.54 (0.07) |
+| (-0.2, 0.2] | 594,886 | 1.08 (0.58) | 0.99 (0.52) | 0.60 (0.32) | -0.39 (0.05) |
+| (0.2, 0.5] | 401,820 | 1.16 (0.62) | 0.97 (0.53) | 0.63 (0.39) | -0.35 (0.05) |
+| (0.5, 1.0] | 267,832 | 1.57 (0.84) | 1.44 (0.78) | 0.91 (0.54) | -0.53 (0.11) |
+| > 1.0 | 139,391 | 3.15 (1.50) | 3.01 (1.44) | 2.43 (1.23) | -0.58 (0.26) |
+
+By currency: BTC mark 0.82 vs MLP 1.42 vp MAE, ETH 1.19 vs 1.58. By age of the prior mark the
+MLP's deficit shrinks but stays: -0.66 vp (mark under 1 min old), -0.69 (1 to 5 min), -0.52
+(5 to 15), -0.19 (0.03) (15 to 60 min).
+
+Reading, stated plainly:
+- **Deribit's mark, known before the trade, beats every Phase 2 model in every month, every
+  moneyness bucket and both currencies**, by 0.08 to 3.4 vp MAE by month (6 to 10 day-clustered
+  SEs overall). The MLP's 0.13 vp gain over the smile is a quarter of the gap to the mark
+  (0.55 vp). The guard does not change this.
+- **The mark wins although it ignores the side.** Its bias is -0.24 vp on taker buys and +0.23
+  vp on taker sells (trades print about a quarter of a vol point through the mark, as a
+  half-spread would), while the MLP is side-aware and unbiased by side (-0.07 on both). Even so
+  the mark's MAE is 0.55 vp lower. Its edge is the level: the mark is built by Deribit from the
+  live order book and index, while our smile is a parabola through trades of the last hour.
+- **Staleness is not the issue.** A mark 15 to 60 minutes old still beats the MLP. The mark at
+  t (not a legitimate predictor) is better again by 0.18 vp, so recency adds a little, but most
+  of the gap is information the trade-only features do not have: the book.
+- **Consequence for Phase 4.** This is the same finding as the Phase 4 vol markouts
+  (`docs/phase4_results.md` section 6a): our fair values sit on the wrong side of the market's
+  mark, and the mark strategy is the only one that makes money in development. A Phase 2 model
+  that wants to add value has to start from the mark (predict the trade IV minus the prior mark
+  IV), not from a trailing smile. That would be a new model and is not done here.
+- **Caveat.** Rows need a same-strike trade in the prior hour (80% of the common rows), so this
+  is the liquid part of the sample. On the other 20% the mark benchmark has nothing to say.
+
 ## Weak points (as an interviewer would see them)
 - **The flat-ATM target is mostly the smile shape.** Step 2 makes this concrete: a trailing
   parabola removes 76% of the flat baseline's MAE. A neural network should be judged against the

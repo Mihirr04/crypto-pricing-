@@ -1,9 +1,10 @@
 # Phase 4 results: base run (development months 2025-12 to 2026-10)
 
 Status 2026-12-11: base run (sections 1 to 3, settings fixed before any result,
-`docs/phase4_design.md` "Review decisions") and iteration 1 (sections 4 and 5, changes fixed
-before its rerun). No sensitivity runs yet. November 2026 and the final test period are not
-used. All numbers in USD unless stated.
+`docs/phase4_design.md` "Review decisions"), iteration 1 (sections 4 and 5), iteration 2 with
+the grid and the freeze (section 6) and the conclusion (section 7). November 2026 and the final
+test period are not used; the final test is pre-registered and pending. All numbers in USD
+unless stated.
 
 Reproduce:
 ```
@@ -351,7 +352,8 @@ cell: total, quoting (spread + adverse + fees), hedging, residual, funding, fill
 2026-09 is not below the median of the 16; pick the one with the highest total P&L in 2026-10.
 Then all settings are frozen in `config/phase4_frozen.json` and not changed again before the
 final test. Caveats stated in advance: the fee tier is a property of the account's volume, not
-a parameter we choose, so a VIP1 selection would mean the frozen config assumes VIP1 volume; one
+a parameter we choose, so a VIP1 selection would mean the frozen config assumes VIP1 volume
+(*corrected after the grid: VIP1 depends on account equity, not volume; see section 6d*); one
 month (October) is a noisy basis for the final pick.
 
 ### 6a. Result of the re-mark diagnosis: vol adverse selection, not marking noise
@@ -468,7 +470,8 @@ The last 9 mlp cells were run by the user in a separate PowerShell window with t
 
 Selection (rule of section 6): grid median of the Dec-Sep total = -1,102k; 16 cells are not below
 it; the highest October total among them is **mark, overlay none, h = 4 vp, VIP1 fees** (+1.0k in
-October, +25.5k Dec-Sep, +26.5k total, 14,348 fills). Frozen in `config/phase4_frozen.json`.
+October, +25.5k Dec-Sep, +26.5k total, 14,348 fills; at Standard fees +0.8k, +18.8k, +19.6k,
+14,345 fills). Frozen in `config/phase4_frozen.json`.
 
 Readings, stated plainly:
 - Only the widest half-spread (4 vp) with the mark strategy makes money in development, and
@@ -480,12 +483,41 @@ Readings, stated plainly:
 - The October pick is decided by small differences (1.0k vs 0.9k vs 0.8k); October alone is a noisy
   tiebreak, as noted in advance. The VIP1 and Standard versions of the chosen cell differ by 7k
   over 11 months.
-- The fee tier is a property of the account's volume, not a choice: the frozen config assumes
-  VIP1 fees. At about 1,300 fills a month of 1 BTC / 10 ETH this book may not reach Deribit's VIP1
-  volume threshold, so the Standard-fee result (+19.6k) is the conservative reading.
+- The fee tier is a property of the account, not a choice: the frozen config assumes VIP1 fees.
+  *Corrected 2026-12-11:* VIP1 is granted on account equity (100k USDC or 250k equity, per
+  Deribit's fee post, [insights.deribit.com/?p=116325](https://insights.deribit.com/?p=116325)),
+  not on trading volume as this bullet and the section 6 caveat first said. So the question is
+  whether the account holds that capital, not whether 1,300 fills a month reach a volume
+  threshold. The Standard-fee result is shown next to VIP1 everywhere from here on: **+26.5k
+  (VIP1) / +19.6k (Standard)** for the selected configuration.
 - The overlay (skip) raises the total in every pair: mlp by 72k to 501k, mark by 3k to 481k
   (largest at tight spreads, where there are most fills to skip). Its gain over random skipping was
   small in iteration 1 and is not re-measured here; the rule still picked overlay none by October.
 - An interviewer would read this as: the market-making layer works mechanically (inventory,
   hedging and limits are controlled), but neither fair value beats Deribit's own mark, so the
   only profitable setting is to quote wide and trade rarely.
+
+## 7. Conclusion (development period; final test pending)
+
+Status 2026-12-11: settings frozen (`config/phase4_frozen.json`, commit 75532fa); final test
+pre-registered (`docs/phase4_design.md` section 6a) and not yet run. Everything below is
+development data (2025-12 to 2026-10).
+
+1. **Selected configuration:** mark strategy (Deribit mark IV strictly before the order), no
+   overlay, half-spread 4 vol points. Development total **+26.5k USD at VIP1 fees, +19.6k at
+   Standard fees**, on 14,348 fills over 11 months, daily Sharpe 0.5 (VIP1) / 0.4 (Standard).
+   That is indistinguishable from zero, and it was picked from 32 cells, so it is an upper
+   estimate.
+2. **Why the model fair values lose.** Our fills are on the wrong side of Deribit's mark at the
+   fill and get worse with the horizon (section 6a). The Phase 2 benchmark check confirms it from
+   the pricing side: as a predictor of trade IV, Deribit's mark known strictly before the trade
+   beats smile + MLP in every month and moneyness bucket, 0.90 vs 1.45 vp MAE
+   ([`docs/phase2_dataset.md`, step 5](phase2_dataset.md#step-5-deribits-strictly-prior-mark-as-a-benchmark-added-2026-12-11-evaluation-only)).
+   A trade-only model does not see the order book; the mark does.
+3. **What works mechanically:** inventory skew, gamma limit and size ramp, Whalley-Wilmott band,
+   unwind rule and funding together cut losses at 1 vp from -6.2 to -14.0M (base) to -1.2 to -6.3M (iteration 1), and
+   the attribution adds up (unexplained remainder under 6% of the residual).
+4. **What would be next** (not done, would be new development): a fair value that starts from
+   the prior mark and predicts the deviation of trades from it; a queue and book model for fills.
+5. **Fees.** VIP1 depends on account equity (100k USDC or 250k equity, Deribit's fee post), not
+   on volume; the frozen config assumes an account that qualifies. Standard is shown next to it.

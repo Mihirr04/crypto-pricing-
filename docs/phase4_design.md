@@ -213,7 +213,9 @@ at a limit.
 - **Half-spread levels:** h_vp in {0.5, 1, 2, 4} vol points (fixed grid; the level used in the
   final test is chosen on development months only, section 6).
 - **Fees:** Standard vs VIP1 (options VIP1: about 2.5 bps, cap about 10.42%; perpetual VIP1 from
-  the official page, to be verified).
+  the official page, to be verified). VIP1 is granted on account equity (100k USDC or 250k
+  equity, Deribit's fee post), not on trading volume; every VIP1 result is shown next to the
+  Standard-fee result.
 - **Mark strictness (strategy 1):** contemporaneous trade mark vs strictly prior mark.
 - **Latency:** quotes from information at t - 1 ms (primary) vs t - 1 s.
 
@@ -312,7 +314,7 @@ number a development result, labelled as such.
 | Hedge execution and cost | No perpetual book; slippage on large hedges | One tick plus taker fee per hedge; hedge sizes reported; funding as its own line |
 | Marking illiquid options | Daily P&L, Sharpe and drawdown depend on the mark | One strategy-independent marking model; settlement removes marking risk for expired positions; end-of-test inventory reported separately |
 | Settlement price | Delivery TWAP reconstructed from trade index prices | Checked against published delivery prices on a sample |
-| Fees and tier | A real maker is VIP; perpetual fees not verified on the official page | Standard primary, VIP1 sensitivity; sources stated; perpetual rates to verify |
+| Fees and tier | A real maker is VIP; the tier depends on account equity (VIP1: 100k USDC or 250k equity), which the replay does not model | Frozen config assumes VIP1; Standard shown next to every VIP1 result; sources stated |
 | Margin and capital | Deribit portfolio margin limits the book; returns need a capital base | Not modelled; peak gross delta, vega and premium reported; limits are explicit |
 | Overfitting the strategy | Many knobs chosen on the same data | Fixed grid, choices on development months only, one final test after 2026-12-10 |
 | Seen data | November and 2026-12-01 to 12-09 were looked at in earlier phases | Not used for choices; the clean test is after 2026-12-10 |

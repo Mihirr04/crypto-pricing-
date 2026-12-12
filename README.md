@@ -7,8 +7,8 @@ The plan has four phases, built in order:
 |---|---|---|
 | 1 | Black-76 baseline and data quality: pricing, Greeks, IV solver, cleaning, vol surface | **Done** (SVI fit deferred) |
 | 2 | Neural network vol correction: PyTorch MLP on market IV minus baseline IV | **Done** |
-| 3 | Toxic-flow classifier: markout labels, XGBoost vs logistic regression, SHAP | Planned |
-| 4 | Market-making simulator: event-driven replay, toxic-flow spread widening, delta hedging, fees | Planned |
+| 3 | Toxic-flow classifier: markout labels, gradient boosting vs logistic regression | **Done** |
+| 4 | Market-making simulator: event-driven replay, toxic-flow spread widening, delta hedging, fees | **Development done, settings frozen; final test pending** |
 
 Methodology rules for every phase: no lookahead (a feature at time t uses only data with timestamp
 <= t), walk-forward splits only, Deribit's published fees and real bid/ask spreads, every assumption
@@ -221,6 +221,11 @@ via Black-76 at the predicted vol.
   than the smile, 5.79 vs 5.18 vp MAE, with a -2.4 vp bias. The guard brings BTC December to
   5.08 vp, but it was designed with that month in view.
 - **Without the smile the MLP is not competitive** (`mlp_only`, 61% worse than the smile).
+- **Deribit's mark beats every model.** As a predictor of trade IV, Deribit's mark IV known
+  strictly before the trade (latest same-strike mark, at most 1 hour old) has MAE 0.90 vp vs
+  1.45 for smile + MLP, on the 2.05M test trades that have one, in every month and moneyness
+  bucket (day-clustered z about 6). The mark is built from the order book; our features are
+  trades only. Evaluation only, added after Phase 4 (`docs/phase2_dataset.md`, step 5).
 
 **Limitations of Phase 2**
 - One stressed month in the test sample, and only 9 days of it; the guard needs a forward test.
@@ -269,22 +274,81 @@ tables or tuning) but earlier choices were made with it in the data, so it is no
 clean holdout; data after 2026-12-10 is the clean test set. Labels ignore size, calibration
 drifts with the monthly base rate, and the tuning grid binds for the P&L regression.
 
-## Phase 4: market-making replay (current phase)
-Design: `docs/phase4_design.md` (reviewed 2026-12-11, settings fixed before results). Engine:
-`src/mm/` (trade-driven replay, Black-76 quotes, fill rule, delta and vega limits, perpetual delta
-hedging in a band, inverse-contract accounting, expiry settlement, P&L decomposition). Results of
-the base run on 2025-12 to 2026-10: `docs/phase4_results.md`.
+## Phase 4: market-making replay
+Design: `docs/phase4_design.md` (settings fixed before any result; final test pre-registered in
+section 6a). Results, every iteration: `docs/phase4_results.md`. Engine: `src/mm/` (trade-driven
+replay, Black-76 quotes off the forward, fill rule, limits, perpetual delta hedging,
+inverse-contract accounting, funding, expiry settlement, P&L attribution). All numbers below are
+development months 2025-12 to 2026-10, USD.
 
-Base run, in short: all nine strategy and overlay combinations lose money in every month
-(-6.2M to -14.0M USD over 11 months). Spread capture exceeds adverse selection and option fees
-(+0.4M to +1.6M), but perpetual hedging of a large short-gamma book (-5.5M to -10.1M) and the
-inventory residual dominate.
+**Set-up.** Each real taker order (2.28M OTM orders with T >= 1 day) is an event. At the event we
+quote bid and ask around a fair value from information strictly before the order: half-spread
+h vol points times vega, Deribit's tick, 1 BTC / 10 ETH per side. A taker buy at or through our
+ask fills us at our ask (100% fill, first in queue). Three fair values: Deribit's mark, the Phase 2
+trailing smile, and smile + MLP (side-neutral refit). Optional Phase 3 overlay: widen or skip a
+side when the quote-time toxicity score is in the previous month's top 10%. Delta is hedged with
+the inverse perpetual as a taker (3.5 bps plus one tick, 100 ms latency). P&L = spread capture +
+60 s adverse selection + option fees + hedging + funding + residual (inventory beyond 60 s).
 
-Iteration 1 (reservation-price skew, gamma limit and size ramp, Whalley-Wilmott band, funding,
-residual split, random-skip control): losses fall to -1.2M to -6.3M, mostly through 5x to 25x less
-hedged notional, but every run still loses. The residual is dominated by IV re-marking of the
-inventory (-0.4M to -6.1M); funding is small. The overlay beats a random skip of the same orders
-for two of three strategies (+0.12M, +0.29M), never through the 60 s adverse-selection line.
+**1. Base runs (h = 1 vp, Standard fees).** All nine strategy and overlay runs lose in every
+month, -6.2M to -14.0M. Spread minus adverse selection minus fees is positive (+0.4M to +1.6M),
+but a large short-gamma book crossed a 0.5 BTC hedge band every few minutes: hedging cost -5.5M
+to -10.1M.
+
+**2. Inventory iteration.** Avellaneda-Stoikov reservation-price skew (multi-asset, delta, gamma
+and vega terms), gamma limit with a linear size ramp, Whalley-Wilmott hedge band, funding from
+Deribit's history, a residual split into Greeks, and a random-skip control for the overlay.
+Losses fall to -1.2M to -6.3M, mostly through 5x to 25x less hedged notional; every run still
+loses. The residual is IV re-marking of the inventory. Skipping beats a random skip of the same
+orders for two of three strategies (+0.12M, +0.29M), never through the 60 s adverse line.
+
+**3. Diagnosis: vol adverse selection, not marking noise.** Re-marking the same books with
+Deribit's marks leaves the loss unchanged. Our fills are already 0.53 vp (smile) and 0.21 vp
+(MLP) worse than Deribit's mark at the fill, and the markout against Deribit's mark grows to
+-1.06 / -0.47 vp after one day, worst in the far wings. Markouts against our own smile looked
+positive at 5 minutes because the trailing smile lags the market. The fair value is the problem.
+
+**4. Lookahead fix.** The mark strategy had quoted off the mark in the order's own trade record
+(contemporaneous). Fixed to the latest same-strike mark strictly before the order (at most 1 h;
+15.5% of orders have none and are not quoted). Cost of the fix: -178k (11% worse), so the
+earlier mark results were slightly flattered.
+
+**5. Grid and freeze.** Unwind rule (improve the reducing side by one tick per 10% over a limit)
+and no new risk at T < 3 days, then 32 cells: mark and mlp x overlay none / skip x h in
+{0.5, 1, 2, 4} vp x Standard / VIP1 fees. Selection rule fixed before the runs: among cells with a
+Dec-Sep total not below the grid median, the highest October total.
+
+| strategy | overlay | h | fees | fills | total (k USD) | Dec-Sep | Oct |
+|---|---|---|---|---|---|---|---|
+| mark | none | 4 vp | **VIP1 (frozen)** | 14,348 | **+26.5** | +25.5 | +1.0 |
+| mark | none | 4 vp | Standard | 14,345 | +19.6 | +18.8 | +0.8 |
+| mark | skip | 4 vp | VIP1 / Standard | 13,341 / 13,335 | +30.1 / +24.9 (higher, not picked by the October rule) | | |
+| mlp | none | 4 vp | VIP1 / Standard | 34,241 / 34,309 | -330 / -361 | | |
+| mark | none | 1 vp | VIP1 / Standard | 162,800 / 163,605 | -795 / -969 | | |
+
+Only the mark strategy at the widest half-spread makes money, and barely (daily Sharpe about 0.5
+VIP1, 0.4 Standard; picked from 32 cells, so an upper estimate). Every mlp cell and every
+h <= 2 vp cell loses. Frozen: `config/phase4_frozen.json`.
+
+**Conclusion.** The market-making layer works mechanically (inventory, limits and hedging are
+controlled and the attribution adds up), but neither of our fair values beats Deribit's mark, so
+the only profitable setting is to quote wide around the mark and trade rarely.
+
+**Final test: pending.** Pre-registered (`docs/phase4_design.md` section 6a, committed before any
+test-window data was loaded): in early January 2027, backfill 2026-12-11 to 2026-12-31 and run
+the frozen configuration once, with Standard fees next to it, mark / smile / mlp at the same
+settings and skip vs random skip as secondary results. Reported: total, P&L split, fills, daily
+Sharpe with a bootstrap CI. 21 days cannot confirm a +27k / 11-month edge; it can show a breakdown.
+
+**Limitations.**
+- Optimistic fills: any trade at or through our quote fills us in full, at our price. No queue
+  position and no book history: we may be quoting inside a spread real makers chose, and our
+  quote is assumed not to change the flow.
+- Fee tier: the frozen config assumes VIP1, which Deribit grants on account equity (100k USDC or
+  250k equity, per its fee post), not on volume. Standard is always shown next to it.
+- Zero quote latency; hedges as taker at one tick with no perpetual book.
+- One stressed month (Feb 2026) in development; the final window is 3 weeks.
+- No margin or capital model; returns are in USD, not on capital.
 
 ## Repository layout
     src/collect/   collector, backfill, health check, coverage and status
@@ -292,10 +356,13 @@ for two of three strategies (+0.12M, +0.29M), never through the 60 s adverse-sel
     src/clean/     backfill audit, quote cleaning filters
     src/pricing/   Black-76, implied vol, vol surface diagnostics
     src/features/  Phase 2 forward, trade-IV dataset, trailing features; Phase 3 dataset, orders, folds
-    src/models/    Phase 2 harness and models; Phase 3 evaluation, baselines, LightGBM, P&L model, holdout
+    src/models/    Phase 2 harness and models; Phase 3 evaluation, baselines, LightGBM, P&L model, holdout;
+                   Phase 4 refits (MLP fair value, quote-time toxicity)
+    src/mm/        Phase 4 replay engine, inputs, funding
+    src/dashboard/ read-only FastAPI dashboard over saved results
     scripts/       validation and plotting scripts that write results/
-    tests/         pytest (pricing, Greeks, solver, cleaning, surface, collector helpers, Phases 2 and 3)
-    docs/          data collection, audit, data notes, vol surface, Phases 2 and 3
+    tests/         pytest (pricing, Greeks, solver, cleaning, surface, collector helpers, Phases 2 to 4, dashboard)
+    docs/          data collection, audit, data notes, vol surface, Phases 2 to 4
     results/       tables and plots referenced above
 
 ## Reproduce
@@ -335,3 +402,31 @@ Phase 3 results (in order; the holdout script runs once):
     .venv\Scripts\python.exe -m scripts.toxic_economics
     .venv\Scripts\python.exe -m scripts.fee_tier_sensitivity
     .venv\Scripts\python.exe -m src.models.toxic_holdout
+
+Phase 2 vs Deribit's mark (evaluation only, after step 3):
+
+    .venv\Scripts\python.exe -m scripts.phase2_vs_mark
+
+Phase 4 (development; each replay needs about 4 GB, run at most 2 at a time):
+
+    .venv\Scripts\python.exe -u -m src.models.fv_refit
+    .venv\Scripts\python.exe -m src.models.fv_refit assemble
+    .venv\Scripts\python.exe -u -m src.models.toxic_quote_time
+    .venv\Scripts\python.exe -u -m scripts.mm_base_run              # base and iteration 1 replays
+    .venv\Scripts\python.exe -m scripts.mm_base_run report
+    .venv\Scripts\python.exe -u -m scripts.mm_iter2                 # diagnosis runs and the grid
+    .venv\Scripts\python.exe -m scripts.mm_iter2 diag
+    .venv\Scripts\python.exe -m scripts.mm_iter2 grid               # selection and frozen config
+
+## Dashboard
+A minimal read-only FastAPI app (`src/dashboard/app.py`) over saved results: vol surface plots
+for a chosen quote snapshot, the Phase 2 model comparison (with the Deribit-mark benchmark), and
+the Phase 4 grid with the P&L decomposition of any run. It never touches the database or refits
+anything. Snapshots must be exported once (read-only on the database, snapshots before
+2026-12-10 only):
+
+    .venv\Scripts\pip install -r requirements.txt
+    .venv\Scripts\python.exe -m src.dashboard.export
+    .venv\Scripts\python.exe -m uvicorn src.dashboard.app:app --port 8000
+
+Then open http://127.0.0.1:8000 (pages `/surface`, `/phase2`, `/phase4`).

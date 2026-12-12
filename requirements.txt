@@ -12,3 +12,6 @@ jupyter
 torch
 psutil
 lightgbm
+fastapi
+uvicorn
+httpx
